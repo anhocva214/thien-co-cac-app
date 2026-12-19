@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal capability for the main window; add permissions only when a feature needs them",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

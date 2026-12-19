@@ -1,0 +1,21 @@
+{
+  "name": "@ghichu/sync-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ghichu/crypto": "0.0.0",
+    "@ghichu/sync-protocol": "0.0.0",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "@ghichu/relay": "0.0.0",
+    "ws": "^8.23.4"
+  }
+}
