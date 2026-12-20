@@ -13,6 +13,7 @@
   "dependencies": {
     "@ghichu/account-client": "0.0.0",
     "@ghichu/crypto": "0.0.0",
+    "@ghichu/local-store": "0.0.0",
     "@ghichu/sync-client": "0.0.0",
     "@tauri-apps/api": "^2.13.0",
     "@tiptap/core": "^3.35.3",
