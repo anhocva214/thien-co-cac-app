@@ -15,6 +15,7 @@
     "yjs": "^13.6.33"
   },
   "devDependencies": {
+    "@ghichu/account-client": "0.0.0",
     "@ghichu/relay": "0.0.0",
     "ws": "^8.23.4"
   }

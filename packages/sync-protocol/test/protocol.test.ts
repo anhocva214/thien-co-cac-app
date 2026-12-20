@@ -60,8 +60,8 @@ describe("parseClientMessage", () => {
     expect(isProtocolError(parseClientMessage(" ".repeat(MAX_MESSAGE_BYTES + 1)))).toBe(true);
   });
 
-  it("never throws on arbitrary input (property)", () => {
-    fc.assert(
+  it("never throws on arbitrary input (property)", async () => {
+    await fc.assert(
       fc.property(fc.oneof(fc.string(), fc.json()), (text) => {
         parseClientMessage(text);
       }),

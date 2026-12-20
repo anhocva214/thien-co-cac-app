@@ -20,6 +20,7 @@ import {
   isProtocolError,
   MAX_UPDATE_PLAINTEXT_BYTES,
   parseServerMessage,
+  SYNC_PROTOCOL_VERSION,
   toWire,
   type ClientMessage,
   type ErrorCode,
@@ -37,7 +38,13 @@ export class RelayError extends Error {
 }
 
 type Request = ClientMessage extends infer M ? (M extends { id: string } ? Omit<M, "id"> : never) : never;
-type Reply = Extract<ServerMessage, { t: "ack" } | { t: "subscribed" }>;
+type Reply = Extract<ServerMessage, { t: "ack" } | { t: "subscribed" } | { t: "notes" }>;
+
+export interface RelayClientOptions {
+  requestTimeoutMs?: number;
+  /** Session token from sign-in; bound on the server to the device key `identity`. */
+  sessionToken?: string;
+}
 
 export class RelayClient {
   private ws: WebSocket | null = null;
@@ -46,11 +53,13 @@ export class RelayClient {
   private readonly noteHandlers = new Map<string, (seq: number, u: WireUpdate) => void>();
   private readonly statusListeners = new Set<(online: boolean) => void>();
   online = false;
+  /** Account of the signed-in device, known once the server answered "ready". */
+  accountId: string | null = null;
 
   constructor(
     private readonly url: string,
     private readonly identity: KeyPair,
-    private readonly options: { requestTimeoutMs?: number } = {},
+    private readonly options: RelayClientOptions = {},
   ) {}
 
   connect(): Promise<void> {
@@ -66,7 +75,15 @@ export class RelayClient {
         else resolve();
       };
 
-      ws.onopen = () => ws.send(JSON.stringify({ t: "hello", pub: toBase64(this.identity.publicKey) }));
+      ws.onopen = () =>
+        ws.send(
+          JSON.stringify({
+            t: "hello",
+            v: SYNC_PROTOCOL_VERSION,
+            token: this.options.sessionToken ?? "",
+            pub: toBase64(this.identity.publicKey),
+          }),
+        );
       ws.onmessage = (ev: MessageEvent) => {
         if (typeof ev.data !== "string") return;
         const msg = parseServerMessage(ev.data);
@@ -77,6 +94,7 @@ export class RelayClient {
           return;
         }
         if (msg.t === "ready") {
+          this.accountId = msg.accountId;
           this.setOnline(true);
           settle();
           return;
@@ -145,7 +163,7 @@ export class RelayClient {
       this.noteHandlers.get(msg.noteId)?.(msg.seq, msg.u);
       return;
     }
-    if ((msg.t === "ack" || msg.t === "subscribed" || msg.t === "error") && msg.id !== undefined) {
+    if ((msg.t === "ack" || msg.t === "subscribed" || msg.t === "notes" || msg.t === "error") && msg.id !== undefined) {
       const p = this.pending.get(msg.id);
       if (!p) return;
       this.pending.delete(msg.id);

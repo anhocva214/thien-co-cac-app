@@ -17,6 +17,27 @@ export const MAX_UPDATE_PLAINTEXT_BYTES = 600 * 1024;
 const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const B64_RE = /^[A-Za-z0-9_-]*$/;
 const REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
+/** Session tokens are 32 random bytes, base64url without padding (43 chars). */
+const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * A document key sealed to an account's box key: 48 to 120 bytes (the server's storage
+ * limits), i.e. 64 to 160 base64url characters, never a length base64 cannot produce.
+ */
+const MAX_WRAPPED_KEY_B64 = 160;
+const WRAPPED_KEY_RE = /^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-]{2,3})?$/;
+const MIN_WRAPPED_KEY_B64 = 64;
+
+function wrappedKey(o: Obj): string | null {
+  const v = str(o, "wrappedKey", WRAPPED_KEY_RE, MAX_WRAPPED_KEY_B64);
+  return v !== null && v.length >= MIN_WRAPPED_KEY_B64 ? v : null;
+}
+
+/**
+ * Version of this message protocol (sent in hello). Not the same as the update encryption
+ * format version (PROTOCOL_VERSION in @ghichu/crypto, carried in each update as `v`).
+ * v2: sessions and accounts (phase 3). v1 was the phase-1 spike with device-only identity.
+ */
+export const SYNC_PROTOCOL_VERSION = 2;
 
 export type Role = "editor" | "viewer";
 
@@ -31,13 +52,24 @@ export interface WireUpdate {
   sig: string;
 }
 
+export interface NoteSummary {
+  noteId: string;
+  role: Role;
+  /** The note's document key sealed to the caller's account box key. */
+  wrappedKey: string;
+  lastSeq: number;
+}
+
 export type ClientMessage =
-  | { t: "hello"; pub: string }
+  /** `pub` is the device signing key bound to the session `token`. */
+  | { t: "hello"; v: number; token: string; pub: string }
   | { t: "auth"; sig: string }
-  | { t: "create"; id: string; noteId: string }
-  | { t: "grant"; id: string; noteId: string; member: string; role: Role }
+  | { t: "create"; id: string; noteId: string; wrappedKey: string }
+  /** `member` is an account id; `wrappedKey` is the document key sealed to that account. */
+  | { t: "grant"; id: string; noteId: string; member: string; role: Role; wrappedKey: string }
   | { t: "subscribe"; id: string; noteId: string; sinceSeq: number }
-  | { t: "update"; id: string; u: WireUpdate };
+  | { t: "update"; id: string; u: WireUpdate }
+  | { t: "list"; id: string };
 
 export type ErrorCode =
   | "bad_request"
@@ -47,15 +79,25 @@ export type ErrorCode =
   | "exists"
   | "forbidden"
   | "bad_signature"
-  | "stale_clock";
+  | "stale_clock"
+  | "unsupported_version";
 
 export type ServerMessage =
   | { t: "challenge"; nonce: string }
-  | { t: "ready" }
+  | { t: "ready"; accountId: string }
   | { t: "ack"; id: string; seq?: number }
   | { t: "error"; id?: string; code: ErrorCode }
-  | { t: "subscribed"; id: string; noteId: string; updates: { seq: number; u: WireUpdate }[]; lastClock: number }
-  | { t: "update"; noteId: string; seq: number; u: WireUpdate };
+  | {
+      t: "subscribed";
+      id: string;
+      noteId: string;
+      role: Role;
+      wrappedKey: string;
+      updates: { seq: number; u: WireUpdate }[];
+      lastClock: number;
+    }
+  | { t: "update"; noteId: string; seq: number; u: WireUpdate }
+  | { t: "notes"; id: string; notes: NoteSummary[] };
 
 export interface ProtocolError {
   error: "bad_request";
@@ -111,8 +153,10 @@ export function parseClientMessage(text: string): ClientMessage | ProtocolError 
 
   switch (o.t) {
     case "hello": {
+      const v = nat(o, "v");
+      const token = str(o, "token", TOKEN_RE, 43);
       const pub = str(o, "pub", B64_RE, 64);
-      return pub ? { t: "hello", pub } : fail("invalid pub");
+      return v !== null && token && pub ? { t: "hello", v, token, pub } : fail("invalid hello");
     }
     case "auth": {
       const sig = str(o, "sig", B64_RE, 128);
@@ -121,14 +165,18 @@ export function parseClientMessage(text: string): ClientMessage | ProtocolError 
     case "create": {
       const id = str(o, "id", REQUEST_ID_RE, 32);
       const noteId = str(o, "noteId", ID_RE, 64);
-      return id && noteId ? { t: "create", id, noteId } : fail("invalid create");
+      const wrapped = wrappedKey(o);
+      return id && noteId && wrapped ? { t: "create", id, noteId, wrappedKey: wrapped } : fail("invalid create");
     }
     case "grant": {
       const id = str(o, "id", REQUEST_ID_RE, 32);
       const noteId = str(o, "noteId", ID_RE, 64);
-      const member = str(o, "member", B64_RE, 64);
+      const member = str(o, "member", ID_RE, 64);
       const role = o.role === "editor" || o.role === "viewer" ? o.role : null;
-      return id && noteId && member && role ? { t: "grant", id, noteId, member, role } : fail("invalid grant");
+      const wrapped = wrappedKey(o);
+      return id && noteId && member && role && wrapped
+        ? { t: "grant", id, noteId, member, role, wrappedKey: wrapped }
+        : fail("invalid grant");
     }
     case "subscribe": {
       const id = str(o, "id", REQUEST_ID_RE, 32);
@@ -141,6 +189,10 @@ export function parseClientMessage(text: string): ClientMessage | ProtocolError 
       if (!id) return fail("invalid id");
       const u = parseWireUpdate(o.u);
       return isProtocolError(u) ? u : { t: "update", id, u };
+    }
+    case "list": {
+      const id = str(o, "id", REQUEST_ID_RE, 32);
+      return id ? { t: "list", id } : fail("invalid list");
     }
     default:
       return fail("unknown message type");
@@ -174,7 +226,7 @@ export function parseServerMessage(text: string): ServerMessage | ProtocolError 
     case "challenge":
       return typeof o.nonce === "string" ? { t: "challenge", nonce: o.nonce } : fail("invalid challenge");
     case "ready":
-      return { t: "ready" };
+      return typeof o.accountId === "string" ? { t: "ready", accountId: o.accountId } : fail("invalid ready");
     case "ack": {
       if (typeof o.id !== "string") return fail("invalid ack");
       const seq = nat(o, "seq");
@@ -186,7 +238,15 @@ export function parseServerMessage(text: string): ServerMessage | ProtocolError 
         : fail("invalid error");
     case "subscribed": {
       const lastClock = nat(o, "lastClock");
-      if (typeof o.id !== "string" || typeof o.noteId !== "string" || lastClock === null || !Array.isArray(o.updates)) {
+      const role = o.role === "editor" || o.role === "viewer" ? o.role : null;
+      if (
+        typeof o.id !== "string" ||
+        typeof o.noteId !== "string" ||
+        lastClock === null ||
+        !role ||
+        typeof o.wrappedKey !== "string" ||
+        !Array.isArray(o.updates)
+      ) {
         return fail("invalid subscribed");
       }
       const updates: { seq: number; u: WireUpdate }[] = [];
@@ -195,12 +255,27 @@ export function parseServerMessage(text: string): ServerMessage | ProtocolError 
         if (isProtocolError(entry)) return entry;
         updates.push(entry);
       }
-      return { t: "subscribed", id: o.id, noteId: o.noteId, updates, lastClock };
+      return { t: "subscribed", id: o.id, noteId: o.noteId, role, wrappedKey: o.wrappedKey, updates, lastClock };
     }
     case "update": {
       if (typeof o.noteId !== "string") return fail("invalid update");
       const entry = parseSeqUpdate(o);
       return isProtocolError(entry) ? entry : { t: "update", noteId: o.noteId, ...entry };
+    }
+    case "notes": {
+      if (typeof o.id !== "string" || !Array.isArray(o.notes)) return fail("invalid notes");
+      const notes: NoteSummary[] = [];
+      for (const item of o.notes as unknown[]) {
+        if (typeof item !== "object" || item === null) return fail("invalid note summary");
+        const n = item as Obj;
+        const lastSeq = nat(n, "lastSeq");
+        const role = n.role === "editor" || n.role === "viewer" ? n.role : null;
+        if (typeof n.noteId !== "string" || typeof n.wrappedKey !== "string" || !role || lastSeq === null) {
+          return fail("invalid note summary");
+        }
+        notes.push({ noteId: n.noteId, role, wrappedKey: n.wrappedKey, lastSeq });
+      }
+      return { t: "notes", id: o.id, notes };
     }
     default:
       return fail("unknown message type");

@@ -4,18 +4,26 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/relay.ts"
+    ".": "./src/server.ts",
+    "./testing": "./src/testing.ts"
   },
   "scripts": {
-    "start": "tsx src/main.ts",
+    "start": "tsx --env-file-if-exists=.env src/main.ts",
+    "migrate": "tsx --env-file-if-exists=.env src/migrate-cli.ts",
+    "opaque:setup": "tsx src/opaque-setup-cli.ts",
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@ghichu/crypto": "0.0.0",
     "@ghichu/sync-protocol": "0.0.0",
+    "@serenity-kit/opaque": "1.1.0",
+    "fastify": "5.12.10",
+    "pg": "8.23.1",
     "ws": "^8.23.4"
   },
   "devDependencies": {
+    "@ghichu/account-client": "0.0.0",
+    "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.16"
   }

@@ -12,6 +12,9 @@
  * to another note, replay it under another clock, or re-attribute it.
  */
 import sodium from "libsodium-wrappers";
+import { CryptoError } from "./errors.ts";
+
+export { CryptoError };
 
 export const PROTOCOL_VERSION = 1;
 
@@ -41,12 +44,6 @@ export interface SealedUpdate extends UpdateHeader {
   signature: Bytes;
 }
 
-export class CryptoError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "CryptoError";
-  }
-}
 
 let readyPromise: Promise<void> | null = null;
 
@@ -221,3 +218,177 @@ export function verifyChallenge(challenge: Bytes, signature: Bytes, publicKey: B
 export function randomChallenge(): Bytes {
   return sodium.randombytes_buf(32);
 }
+
+/* ------------------------------------------------------------------------------------------
+ * Account keys
+ *
+ * masterKey (32 random bytes) is the root secret of an account. It never leaves a client
+ * in the clear. The server stores it twice, wrapped:
+ *   - under a key derived from the OPAQUE export key (changes when the password changes),
+ *   - under a key derived from the 24-word recovery phrase (never changes).
+ * The account's identity keys are derived from masterKey, so any device that can unwrap
+ * masterKey has them. Each device has its own signing key, certified by the identity key.
+ * ---------------------------------------------------------------------------------------- */
+
+const MASTER_WRAP_DOMAIN = "ghichu/master-wrap/v1";
+const IDENTITY_SIGN_DOMAIN = "ghichu/identity-sign/v1";
+const IDENTITY_BOX_DOMAIN = "ghichu/identity-box/v1";
+const DEVICE_CERT_DOMAIN = "ghichu/device-cert/v1";
+const ACCOUNT_PROOF_DOMAIN = "ghichu/account-proof/v1";
+const PASSWORD_WRAP_DOMAIN = "ghichu/password-wrap/v1";
+const RECOVERY_WRAP_DOMAIN = "ghichu/recovery-wrap/v1";
+
+export type WrapPurpose = "password" | "recovery";
+
+export interface AccountKeys {
+  masterKey: Bytes;
+  identitySign: KeyPair;
+  identityBox: KeyPair;
+}
+
+function subkey(secret: Bytes, domain: string): Bytes {
+  if (secret.length < 16 || secret.length > 64) throw new CryptoError("invalid key material");
+  return sodium.crypto_generichash(32, encoder.encode(domain), secret);
+}
+
+/** Wrapping key from the OPAQUE export key (64 bytes, stable for a given password). */
+export function passwordWrapKey(opaqueExportKey: Bytes): Bytes {
+  return subkey(opaqueExportKey, PASSWORD_WRAP_DOMAIN);
+}
+
+/** Wrapping key from the 32 bytes of entropy behind the 24-word recovery phrase. */
+export function recoveryWrapKey(recoveryEntropy: Bytes): Bytes {
+  if (recoveryEntropy.length !== 32) throw new CryptoError("invalid recovery entropy");
+  return subkey(recoveryEntropy, RECOVERY_WRAP_DOMAIN);
+}
+
+export function deriveAccountKeys(masterKey: Bytes): AccountKeys {
+  if (masterKey.length !== 32) throw new CryptoError("invalid master key");
+  const sign = sodium.crypto_sign_seed_keypair(subkey(masterKey, IDENTITY_SIGN_DOMAIN));
+  const box = sodium.crypto_box_seed_keypair(subkey(masterKey, IDENTITY_BOX_DOMAIN));
+  return {
+    masterKey,
+    identitySign: { publicKey: sign.publicKey, privateKey: sign.privateKey },
+    identityBox: { publicKey: box.publicKey, privateKey: box.privateKey },
+  };
+}
+
+export function generateMasterKey(): Bytes {
+  return sodium.randombytes_buf(32);
+}
+
+function wrapAad(accountId: string, purpose: WrapPurpose): Bytes {
+  if (!accountId || accountId.length > MAX_ID_LENGTH) throw new CryptoError("invalid accountId");
+  return lengthPrefixed([encoder.encode(MASTER_WRAP_DOMAIN), encoder.encode(accountId), encoder.encode(purpose)]);
+}
+
+/**
+ * Wraps masterKey for storage on the server. Bound to the account and the purpose, so the
+ * server cannot hand one account's blob to another or swap the password and recovery blobs.
+ * Output: nonce || ciphertext.
+ */
+export function wrapMasterKey(masterKey: Bytes, wrapKey: Bytes, accountId: string, purpose: WrapPurpose): Bytes {
+  if (masterKey.length !== 32 || wrapKey.length !== 32) throw new CryptoError("invalid key");
+  const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
+  const ct = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(masterKey, wrapAad(accountId, purpose), null, nonce, wrapKey);
+  const out = new Uint8Array(nonce.length + ct.length);
+  out.set(nonce, 0);
+  out.set(ct, nonce.length);
+  return out;
+}
+
+export function unwrapMasterKey(wrapped: Bytes, wrapKey: Bytes, accountId: string, purpose: WrapPurpose): Bytes {
+  const n = sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES;
+  if (wrapKey.length !== 32 || wrapped.length !== n + 32 + sodium.crypto_aead_xchacha20poly1305_ietf_ABYTES) {
+    throw new CryptoError("cannot unwrap master key");
+  }
+  try {
+    return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
+      null, wrapped.subarray(n), wrapAad(accountId, purpose), wrapped.subarray(0, n), wrapKey,
+    );
+  } catch {
+    throw new CryptoError("cannot unwrap master key");
+  }
+}
+
+/**
+ * Unwraps and checks the result against the identity public keys the account published.
+ * A wrong password, a wrong phrase or a substituted blob all end in CryptoError.
+ */
+export function openAccount(
+  wrapped: Bytes,
+  wrapKey: Bytes,
+  accountId: string,
+  purpose: WrapPurpose,
+  published: { identitySignPublicKey: Bytes; identityBoxPublicKey: Bytes },
+): AccountKeys {
+  const keys = deriveAccountKeys(unwrapMasterKey(wrapped, wrapKey, accountId, purpose));
+  if (
+    !bytesEqual(keys.identitySign.publicKey, published.identitySignPublicKey) ||
+    !bytesEqual(keys.identityBox.publicKey, published.identityBoxPublicKey)
+  ) {
+    throw new CryptoError("master key does not match the account");
+  }
+  return keys;
+}
+
+function deviceCertBytes(accountId: string, devicePublicKey: Bytes): Bytes {
+  return lengthPrefixed([encoder.encode(DEVICE_CERT_DOMAIN), encoder.encode(accountId), devicePublicKey]);
+}
+
+/** The account vouches for one of its devices. Peers accept updates only from certified devices. */
+export function certifyDevice(identitySign: KeyPair, accountId: string, devicePublicKey: Bytes): Bytes {
+  if (devicePublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES) throw new CryptoError("invalid device key");
+  return sodium.crypto_sign_detached(deviceCertBytes(accountId, devicePublicKey), identitySign.privateKey);
+}
+
+export function verifyDeviceCert(
+  identitySignPublicKey: Bytes,
+  accountId: string,
+  devicePublicKey: Bytes,
+  cert: Bytes,
+): boolean {
+  try {
+    if (cert.length !== sodium.crypto_sign_BYTES) return false;
+    if (identitySignPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES) return false;
+    if (devicePublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES) return false;
+    return sodium.crypto_sign_verify_detached(cert, deviceCertBytes(accountId, devicePublicKey), identitySignPublicKey);
+  } catch {
+    return false;
+  }
+}
+
+function accountProofBytes(challenge: Bytes, accountId: string, payload: Bytes[]): Bytes {
+  return lengthPrefixed([encoder.encode(ACCOUNT_PROOF_DOMAIN), challenge, encoder.encode(accountId), ...payload]);
+}
+
+/**
+ * Proves the caller holds the account's identity key, bound to a server challenge and to
+ * the exact payload being installed (for example a new OPAQUE record and new wrapped key).
+ * Used for password change and recovery, so a stolen session alone cannot lock the owner out.
+ */
+export function signAccountProof(identitySign: KeyPair, challenge: Bytes, accountId: string, payload: Bytes[]): Bytes {
+  return sodium.crypto_sign_detached(accountProofBytes(challenge, accountId, payload), identitySign.privateKey);
+}
+
+export function verifyAccountProof(
+  identitySignPublicKey: Bytes,
+  challenge: Bytes,
+  accountId: string,
+  payload: Bytes[],
+  signature: Bytes,
+): boolean {
+  try {
+    if (signature.length !== sodium.crypto_sign_BYTES) return false;
+    if (identitySignPublicKey.length !== sodium.crypto_sign_PUBLICKEYBYTES) return false;
+    return sodium.crypto_sign_verify_detached(signature, accountProofBytes(challenge, accountId, payload), identitySignPublicKey);
+  } catch {
+    return false;
+  }
+}
+
+export function randomBytes(n: number): Bytes {
+  return sodium.randombytes_buf(n);
+}
+
+export { generateRecoveryPhrase, recoveryEntropyFromPhrase } from "./recovery.ts";

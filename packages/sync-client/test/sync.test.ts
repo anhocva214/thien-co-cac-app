@@ -1,8 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, inject, it } from "vitest";
 import * as fc from "fast-check";
 import * as Y from "yjs";
 import {
-  generateBoxKeyPair,
+  fromBase64,
   generateDocKey,
   generateSigningKeyPair,
   initCrypto,
@@ -14,21 +14,28 @@ import {
   type KeyPair,
 } from "@ghichu/crypto";
 import { toWire } from "@ghichu/sync-protocol";
-import { startRelay, type Relay } from "@ghichu/relay";
+import { startTestServer, type TestServer } from "@ghichu/relay/testing";
+import { AccountClient, type DeviceIdentity } from "@ghichu/account-client";
 import { NoteSync, RelayClient } from "../src/index.ts";
 
-let relay: Relay;
+let server: TestServer;
+let api: AccountClient;
 const cleanups: (() => void)[] = [];
+const PASSWORD = "mật khẩu thử nghiệm";
+let n = 0;
+const newUser = () => api.register(`sync${++n}-${Date.now()}@test.local`, PASSWORD, "máy thử");
+const connectAs = (u: DeviceIdentity) => new RelayClient(server.syncUrl, u.device, { sessionToken: u.sessionToken });
 
 beforeAll(async () => {
   await initCrypto();
 });
 beforeEach(async () => {
-  relay = await startRelay();
+  server = await startTestServer(inject("pgUrl"));
+  api = new AccountClient(server.url);
 });
 afterEach(async () => {
   for (const c of cleanups.splice(0)) c();
-  await relay.close();
+  await server.close();
 });
 
 interface Device {
@@ -49,8 +56,9 @@ async function until(cond: () => boolean, timeoutMs = 5000): Promise<void> {
   }
 }
 
-async function device(kp: KeyPair, noteId: string, docKey: Uint8Array): Promise<Device> {
-  const client = new RelayClient(`ws://127.0.0.1:${relay.port}`, kp);
+async function device(u: DeviceIdentity, noteId: string, docKey: Uint8Array): Promise<Device> {
+  const kp = u.device;
+  const client = connectAs(u);
   await client.connect();
   const doc = new Y.Doc();
   const integrityErrors: string[] = [];
@@ -71,23 +79,22 @@ async function device(kp: KeyPair, noteId: string, docKey: Uint8Array): Promise<
   return { client, doc, sync, text: doc.getText("t"), integrityErrors, rejected, kp };
 }
 
-/** Owner A creates a note and shares its key with B through a sealed box. */
+/** Owner A creates a note and shares its key with B's account through a sealed box. */
 async function sharedNote(): Promise<{ a: Device; b: Device; noteId: string; docKey: Uint8Array }> {
   const noteId = randomId();
-  const aKp = generateSigningKeyPair();
-  const bKp = generateSigningKeyPair();
-  const bBox = generateBoxKeyPair();
+  const [aUser, bUser] = [await newUser(), await newUser()];
   const docKey = generateDocKey();
 
-  const owner = new RelayClient(`ws://127.0.0.1:${relay.port}`, aKp);
+  const owner = connectAs(aUser);
   await owner.connect();
-  await owner.request({ t: "create", noteId });
-  await owner.request({ t: "grant", noteId, member: toBase64(bKp.publicKey), role: "editor" });
+  await owner.request({ t: "create", noteId, wrappedKey: toBase64(wrapDocKey(docKey, aUser.keys.identityBox.publicKey)) });
+  const forB = wrapDocKey(docKey, bUser.keys.identityBox.publicKey);
+  await owner.request({ t: "grant", noteId, member: bUser.accountId, role: "editor", wrappedKey: toBase64(forB) });
   owner.disconnect();
 
-  const keyForB = unwrapDocKey(wrapDocKey(docKey, bBox.publicKey), bBox);
-  const a = await device(aKp, noteId, docKey);
-  const b = await device(bKp, noteId, keyForB);
+  const keyForB = unwrapDocKey(forB, bUser.keys.identityBox);
+  const a = await device(aUser, noteId, docKey);
+  const b = await device(bUser, noteId, keyForB);
   return { a, b, noteId, docKey };
 }
 
@@ -250,9 +257,11 @@ describe("realtime encrypted sync", () => {
         const m = JSON.parse(String(raw));
         seen.push(m.t);
         if (m.t === "hello") ws.send(JSON.stringify({ t: "challenge", nonce: toBase64(new Uint8Array(32)) }));
-        else if (m.t === "auth") ws.send(JSON.stringify({ t: "ready" }));
+        else if (m.t === "auth") ws.send(JSON.stringify({ t: "ready", accountId: "00000000-0000-4000-8000-000000000000" }));
         else if (m.t === "subscribe" && ++subscribes > 1) {
-          ws.send(JSON.stringify({ t: "subscribed", id: m.id, noteId: m.noteId, updates: [], lastClock: 0 }));
+          ws.send(
+            JSON.stringify({ t: "subscribed", id: m.id, noteId: m.noteId, role: "editor", wrappedKey: "AAAA", updates: [], lastClock: 0 }),
+          );
         } else if (m.t === "update") ws.send(JSON.stringify({ t: "ack", id: m.id, seq: 1 }));
       });
     });
@@ -286,5 +295,39 @@ describe("realtime encrypted sync", () => {
     await until(() => a.rejected.includes("too_large"));
     expect(a.sync.pendingCount).toBe(1);
     expect(b.text.length).toBe(0);
+  });
+});
+
+describe("a new device of the same account", () => {
+  it("logs in with the password, finds every note, opens its key and gets the content", async () => {
+    const email = `newdev${++n}@test.local`;
+    const first = await api.register(email, PASSWORD, "Máy Windows");
+    const notes = [randomId(), randomId()];
+    const writers: Device[] = [];
+    for (const noteId of notes) {
+      const docKey = generateDocKey();
+      const c = connectAs(first);
+      await c.connect();
+      await c.request({ t: "create", noteId, wrappedKey: toBase64(wrapDocKey(docKey, first.keys.identityBox.publicKey)) });
+      c.disconnect();
+      const w = await device(first, noteId, docKey);
+      w.text.insert(0, `nội dung ${noteId}`);
+      await until(() => w.sync.pendingCount === 0);
+      writers.push(w);
+    }
+
+    const phone = await api.login(email, PASSWORD, "Điện thoại");
+    const c = connectAs(phone);
+    await c.connect();
+    cleanups.push(() => c.disconnect());
+    const reply = await c.request({ t: "list" });
+    if (reply.t !== "notes") throw new Error("expected notes");
+    expect(reply.notes.map((x) => x.noteId)).toEqual(notes);
+    for (const summary of reply.notes) {
+      const docKey = unwrapDocKey(fromBase64(summary.wrappedKey), phone.keys.identityBox);
+      const d = await device(phone, summary.noteId, docKey);
+      await until(() => d.text.toString() === `nội dung ${summary.noteId}`);
+      expect(d.integrityErrors).toEqual([]);
+    }
   });
 });

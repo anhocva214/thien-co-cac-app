@@ -42,10 +42,10 @@ function flipByte(bytes: Uint8Array, index = 0): Uint8Array {
 }
 
 describe("sealUpdate / openUpdate", () => {
-  it("decrypts to the original bytes for any input (property)", () => {
+  it("decrypts to the original bytes for any input (property)", async () => {
     const key = generateDocKey();
     const signer = generateSigningKeyPair();
-    fc.assert(
+    await fc.assert(
       fc.property(
         fc.uint8Array({ maxLength: 4096 }),
         idArb,
@@ -82,9 +82,9 @@ describe("sealUpdate / openUpdate", () => {
     expect(() => openUpdate(replayed, { noteId: "note-a", snapshotId: "s1" }, key)).toThrow(CryptoError);
   });
 
-  it("rejects any modified ciphertext, nonce or signature byte (property)", () => {
+  it("rejects any modified ciphertext, nonce or signature byte (property)", async () => {
     const { u, key } = sample();
-    fc.assert(
+    await fc.assert(
       fc.property(fc.constantFrom("ciphertext", "nonce", "signature" as const), fc.nat(), (field, index) => {
         const tampered = { ...u, [field]: flipByte(u[field], index) };
         expect(() => openUpdate(tampered, { noteId: "note-a", snapshotId: "s1" }, key)).toThrow(CryptoError);
@@ -151,8 +151,8 @@ describe("relay challenge", () => {
 });
 
 describe("base64", () => {
-  it("round-trips and rejects garbage", () => {
-    fc.assert(
+  it("round-trips and rejects garbage", async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 256 }), (b) => {
         expect(fromBase64(toBase64(b))).toEqual(b);
       }),

@@ -1,25 +1,17 @@
 /**
- * Spike-only setup: two simulated devices ("Máy A" owner, "Máy B" invited editor) in one
- * window, each with its own identity, Y.Doc and WebSocket to the relay.
+ * Spike-only setup (replaced in phase 2): two devices of one account ("Máy A", "Máy B")
+ * in one window, each signed in on its own, with its own device key, Y.Doc and socket.
  *
- * The document key reaches B through a sealed box, as it will in phase 4. What the spike
- * does NOT do yet: accounts, persistence, and delivering the wrapped key via the server.
+ * The account comes from VITE_SPIKE_EMAIL / VITE_SPIKE_PASSWORD (the email must be in the
+ * server's ALLOWED_EMAILS). The first run signs up, later runs log in.
  */
 import * as Y from "yjs";
-import {
-  generateBoxKeyPair,
-  generateDocKey,
-  generateSigningKeyPair,
-  initCrypto,
-  randomId,
-  toBase64,
-  unwrapDocKey,
-  wrapDocKey,
-  type KeyPair,
-} from "@ghichu/crypto";
+import { fromBase64, generateDocKey, initCrypto, randomId, toBase64, unwrapDocKey, wrapDocKey } from "@ghichu/crypto";
+import { AccountApiError, AccountClient, type DeviceIdentity } from "@ghichu/account-client";
 import { NoteSync, RelayClient } from "@ghichu/sync-client";
 
-export const RELAY_URL: string = import.meta.env.VITE_RELAY_URL ?? "ws://127.0.0.1:8787";
+export const SERVER_URL: string = import.meta.env.VITE_SERVER_URL ?? "http://127.0.0.1:8787";
+export const RELAY_URL = `${SERVER_URL.replace(/^http/, "ws")}/v1/sync`;
 const SNAPSHOT_ID = "snap-0001";
 
 export interface DeviceSession {
@@ -37,8 +29,20 @@ export interface SpikeSession {
   devices: DeviceSession[];
 }
 
-async function openDevice(name: string, kp: KeyPair, noteId: string, docKey: Uint8Array): Promise<DeviceSession> {
-  const client = new RelayClient(RELAY_URL, kp);
+async function signIn(api: AccountClient, name: string): Promise<DeviceIdentity> {
+  const email = import.meta.env.VITE_SPIKE_EMAIL;
+  const password = import.meta.env.VITE_SPIKE_PASSWORD;
+  if (!email || !password) throw new Error("set VITE_SPIKE_EMAIL and VITE_SPIKE_PASSWORD");
+  try {
+    return await api.login(email, password, name);
+  } catch (e) {
+    if (!(e instanceof AccountApiError) || e.code !== "invalid_credentials") throw e;
+    return api.register(email, password, name);
+  }
+}
+
+async function openDevice(name: string, me: DeviceIdentity, noteId: string, docKey: Uint8Array): Promise<DeviceSession> {
+  const client = new RelayClient(RELAY_URL, me.device, { sessionToken: me.sessionToken });
   await client.connect();
   const doc = new Y.Doc();
   const session: DeviceSession = {
@@ -53,7 +57,7 @@ async function openDevice(name: string, kp: KeyPair, noteId: string, docKey: Uin
     noteId,
     snapshotId: SNAPSHOT_ID,
     docKey,
-    signer: kp,
+    signer: me.device,
     onIntegrityError: () => {
       session.integrityErrors += 1;
     },
@@ -67,22 +71,23 @@ async function openDevice(name: string, kp: KeyPair, noteId: string, docKey: Uin
 
 async function create(): Promise<SpikeSession> {
   await initCrypto();
+  const api = new AccountClient(SERVER_URL);
+  const a = await signIn(api, "Máy A");
+  const b = await signIn(api, "Máy B");
+
   const noteId = randomId();
-  const aKp = generateSigningKeyPair();
-  const bKp = generateSigningKeyPair();
-  const bBox = generateBoxKeyPair();
   const docKey = generateDocKey();
-
-  const owner = new RelayClient(RELAY_URL, aKp);
+  const owner = new RelayClient(RELAY_URL, a.device, { sessionToken: a.sessionToken });
   await owner.connect();
-  await owner.request({ t: "create", noteId });
-  await owner.request({ t: "grant", noteId, member: toBase64(bKp.publicKey), role: "editor" });
+  await owner.request({ t: "create", noteId, wrappedKey: toBase64(wrapDocKey(docKey, a.keys.identityBox.publicKey)) });
+  // Device B finds the note through the account and opens its key, as a new device would.
+  const listing = await owner.request({ t: "list" });
   owner.disconnect();
+  const summary = listing.t === "notes" ? listing.notes.find((x) => x.noteId === noteId) : undefined;
+  if (!summary) throw new Error("note not listed");
+  const keyForB = unwrapDocKey(fromBase64(summary.wrappedKey), b.keys.identityBox);
 
-  const keyForB = unwrapDocKey(wrapDocKey(docKey, bBox.publicKey), bBox);
-  const a = await openDevice("Máy A", aKp, noteId, docKey);
-  const b = await openDevice("Máy B", bKp, noteId, keyForB);
-  return { noteId, devices: [a, b] };
+  return { noteId, devices: [await openDevice("Máy A", a, noteId, docKey), await openDevice("Máy B", b, noteId, keyForB)] };
 }
 
 let sessionPromise: Promise<SpikeSession> | null = null;

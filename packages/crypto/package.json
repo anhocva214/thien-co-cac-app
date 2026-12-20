@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@scure/bip39": "2.5.0",
     "libsodium-wrappers": "^0.8.4"
   }
 }

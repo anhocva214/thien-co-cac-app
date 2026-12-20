@@ -11,6 +11,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@ghichu/account-client": "0.0.0",
     "@ghichu/crypto": "0.0.0",
     "@ghichu/sync-client": "0.0.0",
     "@tauri-apps/api": "^2.13.0",
