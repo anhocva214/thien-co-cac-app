@@ -2,6 +2,7 @@
  * The main window: the note list on the left, the open note on the right. A window opened
  * with `?doc=<id>` ("Mở ở cửa sổ mới") shows that note only. What happens to notes opened,
  * left and closed, and to their list entries, is the Notebook's (packages/local-store).
+ * Ctrl+K searches the notes, whose text the main window reads in the background (in memory).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -9,10 +10,12 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { LocalDoc, SaveState } from "@ghichu/local-store/doc";
 import { Notebook, worstSave, type Save } from "@ghichu/local-store/notebook";
 import { addNote, allTags, deriveMeta, listNotes, newNoteId, noteText, setPinned } from "@ghichu/local-store/notes";
+import { NoteTexts } from "@ghichu/local-store/search";
 import { tauriFeed } from "./local/backend";
 import { codeOf, getStore } from "./local/store";
 import { NoteEditor } from "./editor/NoteEditor";
 import { NoteList } from "./notes/NoteList";
+import { Palette, type Command } from "./notes/Palette";
 import "./App.css";
 
 const PARAM_DOC = new URLSearchParams(window.location.search).get("doc");
@@ -62,6 +65,12 @@ let nextEditorKey = 1;
 
 const focusEditor = () => document.querySelector<HTMLElement>(".ProseMirror")?.focus();
 const isLatinLetter = (k: string) => /^[a-z]$/i.test(k);
+/** Ctrl+<letter>, or Ctrl and that key when the layout does not type Latin letters. */
+const isCtrlKey = (e: KeyboardEvent, letter: "n" | "k") =>
+  (e.ctrlKey || e.metaKey) &&
+  !e.altKey &&
+  !e.shiftKey &&
+  (e.key.toLowerCase() === letter || (!isLatinLetter(e.key) && e.code === `Key${letter.toUpperCase()}`));
 
 export default function App() {
   const [nb, setNb] = useState<Notebook | null>(null);
@@ -74,12 +83,16 @@ export default function App() {
   const [leftSave, setLeftSave] = useState<Save>(SAVED);
   const [askClose, setAskClose] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
+  const [texts, setTexts] = useState<NoteTexts | null>(null);
+  const [palette, setPalette] = useState(false);
   const entries = useEntries(nb);
   // A note switched away from that could not be saved yet still shows here.
   const save = worstSave(worstSave(noteSave, indexSave), leftSave);
 
   /** The open note, for handlers registered once. */
   const noteRef = useRef<LocalDoc | null>(null);
+  /** Where the keyboard was before Ctrl+K, to go back to when the search closes. */
+  const beforePalette = useRef<HTMLElement | null>(null);
 
   // The store and the list.
   useEffect(() => {
@@ -105,6 +118,26 @@ export default function App() {
       if (opened) void opened.close();
     };
   }, []);
+
+  // Note texts for Ctrl+K, read once in the background and again after edits.
+  useEffect(() => {
+    if (!nb || NOTE_WINDOW) return;
+    let t: NoteTexts | null = null;
+    let cancelled = false;
+    void getStore().then((store) => {
+      if (cancelled) return;
+      t = new NoteTexts(store, tauriFeed);
+      setTexts(t);
+    });
+    return () => {
+      cancelled = true;
+      t?.stop();
+      setTexts(null);
+    };
+  }, [nb]);
+  useEffect(() => {
+    if (texts) void texts.ensure(entries.map((e) => e.id));
+  }, [texts, entries]);
 
   // The selected note.
   useEffect(() => {
@@ -189,16 +222,23 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      // The letter N, or the N key when the layout does not type Latin letters.
-      const n = e.key.toLowerCase() === "n" || (!isLatinLetter(e.key) && e.code === "KeyN");
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && n) {
+      if (isCtrlKey(e, "n")) {
         e.preventDefault();
-        if (!NOTE_WINDOW) createNote();
+        if (NOTE_WINDOW) return;
+        setPalette(false);
+        createNote();
+      } else if (isCtrlKey(e, "k")) {
+        e.preventDefault();
+        if (NOTE_WINDOW || !nb) return;
+        // The search box takes the keyboard as it opens; remember where it was before.
+        const a = document.activeElement;
+        if (a instanceof HTMLElement && !a.closest(".palette")) beforePalette.current = a;
+        setPalette((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [createNote]);
+  }, [createNote, nb]);
 
   const tags = useMemo(() => allTags(entries), [entries]);
   const activeTag = tag !== null && tags.some((t) => t.tag === tag) ? tag : null;
@@ -207,6 +247,48 @@ export default function App() {
     [entries, activeTag],
   );
   const current = entries.find((n) => n.id === selected);
+
+  const openNote = useCallback(
+    (id: string) => {
+      const entry = entries.find((n) => n.id === id);
+      // Keep the opened note in view in the list.
+      if (activeTag !== null && entry && !entry.tags.includes(activeTag)) setTag(null);
+      if (id === selected) focusEditor();
+      else setSelected(id);
+    },
+    [entries, activeTag, selected],
+  );
+
+  const commands = useMemo<Command[]>(() => {
+    if (!nb) return [];
+    const list: Command[] = [{ id: "new", label: "Ghi chú mới", hint: "Ctrl+N", run: createNote }];
+    if (current) {
+      list.push({
+        id: "pin",
+        label: current.pinned ? "Bỏ ghim ghi chú này" : "Ghim ghi chú này",
+        run: () => setPinned(nb.index.doc, current.id, !current.pinned),
+      });
+    }
+    if (note) {
+      const docId = note.doc.docId;
+      list.push({ id: "window", label: "Mở ghi chú này ở cửa sổ mới", run: () => void invoke("open_note_window", { docId }) });
+    }
+    if (activeTag !== null) list.push({ id: "untag", label: `Bỏ lọc #${activeTag}`, run: () => setTag(null) });
+    for (const t of tags) {
+      if (t.tag !== activeTag) {
+        list.push({ id: `tag:${t.tag}`, label: `Lọc theo #${t.tag}`, onlyWhenTyped: true, run: () => setTag(t.tag) });
+      }
+    }
+    return list;
+  }, [nb, current, note, activeTag, tags, createNote]);
+
+  // The search closed: give the keyboard back to where it was, unless something took it.
+  useEffect(() => {
+    if (palette) return;
+    const back = beforePalette.current;
+    beforePalette.current = null;
+    if (back?.isConnected && (document.activeElement === document.body || document.activeElement === null)) back.focus();
+  }, [palette]);
 
   if (openError) {
     return (
@@ -270,6 +352,15 @@ export default function App() {
           <div className="center muted">Chưa có ghi chú nào. Bấm Ctrl+N để viết.</div>
         ) : null}
       </section>
+      {palette && !NOTE_WINDOW ? (
+        <Palette
+          notes={entries}
+          texts={texts}
+          commands={commands}
+          onOpen={openNote}
+          onClose={() => setPalette(false)}
+        />
+      ) : null}
       {askClose ? (
         <div className="overlay">
           <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
