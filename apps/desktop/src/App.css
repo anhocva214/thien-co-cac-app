@@ -515,3 +515,13 @@ code {
 .toast button:hover {
   background: rgb(127 127 127 / 25%);
 }
+
+/* A second notice (an export) above the first (Hoàn tác). */
+.toast.second {
+  bottom: 72px;
+}
+
+.toast span {
+  max-width: 60vw;
+  overflow-wrap: anywhere;
+}

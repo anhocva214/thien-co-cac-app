@@ -8,7 +8,8 @@
     "./doc": "./src/doc.ts",
     "./notes": "./src/notes.ts",
     "./notebook": "./src/notebook.ts",
-    "./search": "./src/search.ts"
+    "./search": "./src/search.ts",
+    "./markdown": "./src/markdown.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"

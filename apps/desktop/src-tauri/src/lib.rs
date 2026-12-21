@@ -1,7 +1,11 @@
+mod export;
 mod keystore;
 mod links;
+#[cfg(desktop)]
+mod shell;
 mod store;
 
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -76,34 +80,156 @@ fn store_append(app: tauri::AppHandle, state: tauri::State<'_, AppStore>, doc_id
 }
 
 /// Opens `doc_id` in a new window ("note-N"; capabilities/default.json lets those windows
-/// use the store too).
+/// use the store too). `floating` ("Ghim nổi"): a small window that stays on top of others.
 #[tauri::command(async)]
-fn open_note_window(app: tauri::AppHandle, doc_id: String) -> CmdResult<()> {
+fn open_note_window(app: tauri::AppHandle, doc_id: String, floating: Option<bool>) -> CmdResult<()> {
     if !store::valid_doc_id(&doc_id) {
         return Err("invalid_doc_id".into());
     }
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let label = format!("note-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    app_window(&app, &label, &format!("index.html?doc={doc_id}"), (560.0, 600.0), (320.0, 240.0))
-        .map(|_| ())
-        .map_err(|_| "window_error".to_string())
+    let built = if floating == Some(true) {
+        app_window(&app, &label, &format!("index.html?doc={doc_id}"), (340.0, 380.0), (220.0, 160.0))
+            .title("Ghi chú nổi")
+            .always_on_top(true)
+            .build()
+    } else {
+        app_window(&app, &label, &format!("index.html?doc={doc_id}"), (560.0, 600.0), (320.0, 240.0)).build()
+    };
+    built.map(|_| ()).map_err(|_| "window_error".to_string())
 }
 
 /// Every app window: it may only show the app's own pages (see links.rs).
-fn app_window<M: Manager<tauri::Wry>>(
-    manager: &M,
+fn app_window<'a, M: Manager<tauri::Wry>>(
+    manager: &'a M,
     label: &str,
     path: &str,
     (width, height): (f64, f64),
     (min_width, min_height): (f64, f64),
-) -> tauri::Result<tauri::WebviewWindow> {
+) -> tauri::WebviewWindowBuilder<'a, tauri::Wry, M> {
     let dev = tauri::is_dev();
     tauri::WebviewWindowBuilder::new(manager, label, tauri::WebviewUrl::App(path.into()))
         .title("Ghi chú")
         .inner_size(width, height)
         .min_inner_size(min_width, min_height)
         .on_navigation(move |url| links::is_app_page(url, dev))
-        .build()
+}
+
+/// Whether Ctrl+Alt+N is the app's (false: another app holds it; the tray still has it).
+#[tauri::command]
+fn shortcut_status(app: tauri::AppHandle) -> bool {
+    #[cfg(desktop)]
+    return app.state::<shell::Shell>().shortcut_ok;
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+#[tauri::command(async)]
+fn autostart_get(app: tauri::AppHandle) -> bool {
+    #[cfg(desktop)]
+    return shell::autostart_enabled(&app);
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        false
+    }
+}
+
+/// Turns starting with Windows on or off; returns what it is now.
+#[tauri::command(async)]
+fn autostart_set(app: tauri::AppHandle, on: bool) -> bool {
+    #[cfg(desktop)]
+    return shell::set_autostart(&app, on);
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, on);
+        false
+    }
+}
+
+/// "Thoát": every window writes what it holds and answers with `quit_answer`.
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    #[cfg(desktop)]
+    shell::quit(&app);
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
+/// A window's answer to "Thoát" `round`: `done` (all written, or the user let the edits go),
+/// or not (it asks the user first). Returns whether that quit is still going on.
+#[tauri::command]
+fn quit_answer(window: tauri::WebviewWindow, round: u64, done: bool) -> bool {
+    #[cfg(desktop)]
+    return shell::quit_answer(window.app_handle(), round, window.label(), done);
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, round, done);
+        false
+    }
+}
+
+/// "Ở lại": the quit is off, every window stays.
+#[tauri::command]
+fn quit_stay(app: tauri::AppHandle) {
+    #[cfg(desktop)]
+    shell::quit_stay(&app);
+    #[cfg(not(desktop))]
+    let _ = app;
+}
+
+/// The folder picked for the next export, and the one the last export made.
+#[derive(Default)]
+struct ExportState {
+    picked: Mutex<Option<PathBuf>>,
+    written: Mutex<Option<PathBuf>>,
+}
+
+/// Asks where to export; false if the user cancelled. The folder stays here: the page never
+/// names a path.
+#[tauri::command(async)]
+fn export_pick_folder(window: tauri::WebviewWindow, state: tauri::State<'_, ExportState>) -> CmdResult<bool> {
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let picked = window.dialog().file().set_title("Chọn nơi lưu bản xuất ghi chú").set_parent(&window).blocking_pick_folder();
+        let path = match picked {
+            Some(p) => p.into_path().map_err(|_| "export_failed".to_string())?,
+            None => return Ok(false),
+        };
+        *state.picked.lock().map_err(|_| "export_failed".to_string())? = Some(path);
+        Ok(true)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = (window, state);
+        Err("unsupported".into())
+    }
+}
+
+#[derive(Serialize)]
+struct ExportOut {
+    dir: String,
+    count: usize,
+}
+
+/// Writes the notes into a new folder inside the one just picked (once per pick).
+#[tauri::command(async)]
+fn export_write(state: tauri::State<'_, ExportState>, folder: String, files: Vec<export::ExportFile>) -> CmdResult<ExportOut> {
+    let base = state.picked.lock().map_err(|_| "export_failed".to_string())?.take().ok_or_else(|| "no_folder".to_string())?;
+    let dir = export::write(&base, &folder, &files).map_err(|e| e.code().to_string())?;
+    *state.written.lock().map_err(|_| "export_failed".to_string())? = Some(dir.clone());
+    Ok(ExportOut { dir: dir.display().to_string(), count: files.len() })
+}
+
+/// Shows the folder the last export made in Explorer.
+#[tauri::command(async)]
+fn export_reveal(app: tauri::AppHandle, state: tauri::State<'_, ExportState>) -> CmdResult<()> {
+    let dir = state.written.lock().map_err(|_| "export_failed".to_string())?.clone().ok_or_else(|| "no_folder".to_string())?;
+    app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|_| "open_failed".to_string())
 }
 
 /// Opens a link from a note in the browser or mail app; anything else is refused.
@@ -166,13 +292,50 @@ fn open_store(app: &tauri::App) -> Result<Store, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Plugins below are used from Rust only: none is granted to the pages.
+    #[cfg(desktop)]
+    let builder = builder
+        // First, so a second copy hands over to this one before doing anything else.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| shell::show_main(app)))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| shell::on_shortcut(app, shortcut, event.state))
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::Builder::new().arg(shell::HIDDEN_ARG).build())
+        .plugin(tauri_plugin_dialog::init())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                shell::window_gone(window.app_handle(), window.label());
+            }
+        });
+    builder
         // Only `open_link` opens anything: no script injected into pages, no JS permission.
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .setup(|app| {
             let opened = open_store(app).map(Mutex::new);
             app.manage(AppStore(opened));
-            app_window(app, "main", "index.html", (1100.0, 700.0), (420.0, 320.0))?;
+            app.manage(ExportState::default());
+            #[cfg(desktop)]
+            {
+                let hidden = std::env::args().any(|a| a == shell::HIDDEN_ARG);
+                // A hidden window must not take the keyboard from the app the user is in.
+                app_window(app, shell::MAIN, "index.html", (1100.0, 700.0), (420.0, 320.0))
+                    .visible(!hidden)
+                    .focused(!hidden)
+                    .build()?;
+                app_window(app, shell::QUICK, "index.html?quick=1", (460.0, 320.0), (320.0, 200.0))
+                    .title("Ghi chú nhanh")
+                    .visible(false)
+                    .focused(false)
+                    .skip_taskbar(true)
+                    .always_on_top(true)
+                    .build()?;
+                shell::setup(app)?;
+            }
+            #[cfg(not(desktop))]
+            app_window(app, "main", "index.html", (1100.0, 700.0), (420.0, 320.0)).build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -184,7 +347,16 @@ pub fn run() {
             key_check_get,
             key_check_set,
             open_note_window,
-            open_link
+            open_link,
+            shortcut_status,
+            autostart_get,
+            autostart_set,
+            quit_app,
+            quit_answer,
+            quit_stay,
+            export_pick_folder,
+            export_write,
+            export_reveal
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
