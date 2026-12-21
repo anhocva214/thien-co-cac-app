@@ -33,6 +33,19 @@ export interface StoreBackend {
   keyCheckSet(blob: Bytes): Promise<void>;
 }
 
+/** An update some window just appended, as the backend announces it to every window. */
+export interface AppendedBlob {
+  docId: string;
+  id: number;
+  blob: Bytes;
+}
+
+/** Tells every window about each append, the appending window included. */
+export interface UpdateFeed {
+  /** Resolves once listening, so nothing appended after it resolves is missed. */
+  subscribe(listener: (e: AppendedBlob) => void): Promise<() => void>;
+}
+
 export type LocalStoreErrorCode =
   | "wrong_key"
   | "corrupt"
@@ -190,5 +203,29 @@ export class LocalStore {
     checkDocId(docId);
     if (!Number.isSafeInteger(uptoId) || uptoId < 1) throw new LocalStoreError("unknown_update");
     await call(() => this.backend.compact(docId, seal(this.key, "snapshot", docId, snapshot), uptoId));
+  }
+
+  /**
+   * Calls `onUpdate` with each update appended to `docId` from now on, by any window. A blob
+   * that does not decrypt goes to `onCorrupt` instead and is not applied.
+   */
+  async watchDoc(
+    feed: UpdateFeed,
+    docId: string,
+    onUpdate: (update: Bytes, id: number) => void,
+    onCorrupt: (e: LocalStoreError) => void,
+  ): Promise<() => void> {
+    checkDocId(docId);
+    return feed.subscribe((e) => {
+      if (e.docId !== docId) return;
+      let update: Bytes;
+      try {
+        update = open(this.key, "update", docId, e.blob);
+      } catch (err) {
+        onCorrupt(asStoreError(err));
+        return;
+      }
+      onUpdate(update, e.id);
+    });
   }
 }

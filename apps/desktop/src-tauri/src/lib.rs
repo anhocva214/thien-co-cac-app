@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 use store::{Store, StoreError};
 
@@ -49,10 +49,47 @@ fn local_key(state: tauri::State<'_, AppStore>) -> CmdResult<String> {
     }
 }
 
+/// Sent to every window after each append, the sender included (it already has the update,
+/// and Yjs ignores it). Carries the ciphertext only.
+const DOC_UPDATED: &str = "doc-updated";
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DocUpdated {
+    doc_id: String,
+    id: i64,
+    blob: String,
+}
+
 #[tauri::command(async)]
-fn store_append(state: tauri::State<'_, AppStore>, doc_id: String, blob: String) -> CmdResult<i64> {
-    let blob = decode(&blob)?;
-    with_store(&state, |s| s.append(&doc_id, &blob))
+fn store_append(app: tauri::AppHandle, state: tauri::State<'_, AppStore>, doc_id: String, blob: String) -> CmdResult<i64> {
+    let bytes = decode(&blob)?;
+    with_store(&state, |s| {
+        let id = s.append(&doc_id, &bytes)?;
+        // Announced while the store is still locked, so windows hear of appends in id order.
+        // A window that misses one still has it in the database at its next load.
+        let _ = app.emit(DOC_UPDATED, DocUpdated { doc_id: doc_id.clone(), id, blob: encode(&bytes) });
+        Ok(id)
+    })
+}
+
+/// Opens `doc_id` in a new window ("note-N"; capabilities/default.json lets those windows
+/// use the store too).
+#[tauri::command(async)]
+fn open_note_window(app: tauri::AppHandle, doc_id: String) -> CmdResult<()> {
+    if !store::valid_doc_id(&doc_id) {
+        return Err("invalid_doc_id".into());
+    }
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    let label = format!("note-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let url = tauri::WebviewUrl::App(format!("index.html?doc={doc_id}").into());
+    tauri::WebviewWindowBuilder::new(&app, label, url)
+        .title("Ghi chú")
+        .inner_size(560.0, 600.0)
+        .min_inner_size(320.0, 240.0)
+        .build()
+        .map(|_| ())
+        .map_err(|_| "window_error".to_string())
 }
 
 #[derive(Serialize)]
@@ -115,7 +152,8 @@ pub fn run() {
             store_load,
             store_compact,
             key_check_get,
-            key_check_set
+            key_check_set,
+            open_note_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

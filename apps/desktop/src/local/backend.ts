@@ -1,11 +1,18 @@
 /** The Rust core's storage commands (src-tauri/src/lib.rs) as a LocalStore backend. */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { fromBase64, toBase64 } from "@ghichu/crypto";
-import type { LoadedBlobs, StoreBackend } from "@ghichu/local-store";
+import type { LoadedBlobs, StoreBackend, UpdateFeed } from "@ghichu/local-store";
 
 interface LoadOut {
   snapshot: string | null;
   updates: { id: number; blob: string }[];
+}
+
+interface DocUpdated {
+  docId: string;
+  id: number;
+  blob: string;
 }
 
 export const tauriBackend: StoreBackend = {
@@ -31,5 +38,14 @@ export const tauriBackend: StoreBackend = {
   },
   async keyCheckSet(blob) {
     await invoke("key_check_set", { blob: toBase64(blob) });
+  },
+};
+
+/** The `doc-updated` event the Rust core sends every window after each append. */
+export const tauriFeed: UpdateFeed = {
+  subscribe(listener) {
+    return listen<DocUpdated>("doc-updated", ({ payload }) =>
+      listener({ docId: payload.docId, id: payload.id, blob: fromBase64(payload.blob) }),
+    );
   },
 };
