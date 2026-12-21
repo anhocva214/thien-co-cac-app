@@ -1,7 +1,8 @@
 /**
  * The note list. Each note is its own Y.Doc; the list is one more Y.Doc (the "index") with
- * one Y.Map per note: title, preview, tags, pinned, createdAt, updatedAt. The index is stored
- * and encrypted like any note, so titles and tags never reach the disk in plain text.
+ * one Y.Map per note: title, preview, tags, pinned, createdAt, updatedAt, and deletedAt while
+ * it is in the trash. The index is stored and encrypted like any note, so titles and tags
+ * never reach the disk in plain text.
  *
  * The window editing a note keeps its entry up to date (`deriveMeta` of `noteText`); every
  * other window receives the change like any other update. One Y.Map per note means a pin in
@@ -15,6 +16,10 @@ export const MAX_TITLE = 100;
 export const MAX_PREVIEW = 140;
 const MAX_TAGS = 20;
 const MAX_TAG_LEN = 50;
+const DAY_MS = 24 * 3600 * 1000;
+/** How long a note stays in the trash before it is deleted for good. */
+export const TRASH_DAYS = 30;
+export const TRASH_MS = TRASH_DAYS * DAY_MS;
 
 export interface NoteMeta {
   title: string;
@@ -28,6 +33,8 @@ export interface NoteEntry extends NoteMeta {
   pinned: boolean;
   createdAt: number;
   updatedAt: number;
+  /** When it went to the trash; absent while it is not there. */
+  deletedAt?: number;
 }
 
 /** 15 random bytes, base64url: 20 characters the store accepts as a doc id. */
@@ -163,6 +170,20 @@ export function setPinned(index: Y.Doc, id: string, pinned: boolean): void {
   if (entry instanceof Y.Map && entry.get("pinned") !== pinned) entry.set("pinned", pinned);
 }
 
+/** Moves a note to the trash (no-op if it is not listed or already there). */
+export function trashNote(index: Y.Doc, id: string, now: number): void {
+  const entry = notesMap(index).get(id);
+  if (entry instanceof Y.Map && deletedAtOf(entry) === undefined) entry.set("deletedAt", now);
+}
+
+/** Takes a note out of the trash, back where it was; returns whether it was in the trash. */
+export function restoreNote(index: Y.Doc, id: string): boolean {
+  const entry = notesMap(index).get(id);
+  if (!(entry instanceof Y.Map) || !entry.has("deletedAt")) return false;
+  entry.delete("deletedAt");
+  return true;
+}
+
 export function removeNote(index: Y.Doc, id: string): void {
   notesMap(index).delete(id);
 }
@@ -195,23 +216,65 @@ export function watchRemoval(index: Y.Doc, id: string, onRemoved: () => void): (
 }
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 
-/** Pinned first, then the most recently changed. With `tag`, only notes that have it. */
-export function listNotes(index: Y.Doc, tag?: string): NoteEntry[] {
+/** A trash time that is not a real time counts as not in the trash: never purged by mistake. */
+function deletedAtOf(v: Y.Map<unknown>): number | undefined {
+  const d = v.get("deletedAt");
+  return typeof d === "number" && Number.isFinite(d) && d > 0 ? d : undefined;
+}
+
+function toEntry(id: string, v: Y.Map<unknown>): NoteEntry {
+  const tags = v.get("tags");
+  const entry: NoteEntry = {
+    id,
+    title: str(v.get("title")),
+    preview: str(v.get("preview")),
+    tags: Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : [],
+    pinned: v.get("pinned") === true,
+    createdAt: num(v.get("createdAt")),
+    updatedAt: num(v.get("updatedAt")),
+  };
+  const deletedAt = deletedAtOf(v);
+  if (deletedAt !== undefined) entry.deletedAt = deletedAt;
+  return entry;
+}
+
+/** The entry of `id`, in the trash or not; null if not listed. */
+export function getNote(index: Y.Doc, id: string): NoteEntry | null {
+  const v = notesMap(index).get(id);
+  return v instanceof Y.Map ? toEntry(id, v) : null;
+}
+
+function entries(index: Y.Doc): NoteEntry[] {
   const out: NoteEntry[] = [];
   notesMap(index).forEach((v, id) => {
-    if (!(v instanceof Y.Map)) return;
-    const tags = v.get("tags");
-    const entry: NoteEntry = {
-      id,
-      title: str(v.get("title")),
-      preview: str(v.get("preview")),
-      tags: Array.isArray(tags) ? tags.filter((t): t is string => typeof t === "string") : [],
-      pinned: v.get("pinned") === true,
-      createdAt: num(v.get("createdAt")),
-      updatedAt: num(v.get("updatedAt")),
-    };
-    if (tag === undefined || entry.tags.includes(tag)) out.push(entry);
+    if (v instanceof Y.Map) out.push(toEntry(id, v));
   });
+  return out;
+}
+
+/** Notes in the trash, the most recently trashed first. */
+export function listTrash(index: Y.Doc): NoteEntry[] {
+  return entries(index)
+    .filter((n) => n.deletedAt !== undefined)
+    .sort((a, b) => b.deletedAt! - a.deletedAt! || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/** Notes trashed at or before `before`. */
+export function expiredTrash(index: Y.Doc, before: number): string[] {
+  return entries(index)
+    .filter((n) => n.deletedAt !== undefined && n.deletedAt <= before)
+    .map((n) => n.id);
+}
+
+/** Whole days before a note in the trash is deleted for good (0: due now); null if not trashed. */
+export function trashDaysLeft(n: NoteEntry, now: number): number | null {
+  if (n.deletedAt === undefined) return null;
+  return Math.max(0, Math.ceil((n.deletedAt + TRASH_MS - now) / DAY_MS));
+}
+
+/** Notes not in the trash: pinned first, then the most recently changed. With `tag`, only notes that have it. */
+export function listNotes(index: Y.Doc, tag?: string): NoteEntry[] {
+  const out = entries(index).filter((n) => n.deletedAt === undefined && (tag === undefined || n.tags.includes(tag)));
   return out.sort(
     (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );

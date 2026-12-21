@@ -9,10 +9,24 @@
  *   writes the entry at once, or takes the note off the list if it has no text.
  * - Notes left but not closed yet still report how saving goes (`onLeftState`), and count in
  *   `hasUnsaved`, so a window never closes over edits it could not write.
+ * - Notes in the trash for 30 days are deleted for good (`purgeTrash`), unless open here; one
+ *   being deleted cannot be restored or opened meanwhile.
  */
 import { LocalDoc, STORED_ORIGIN, type LocalDocOptions, type SaveState } from "./doc.ts";
-import type { LocalStore, UpdateFeed } from "./index.ts";
-import { NOTES_INDEX_DOC, deriveMeta, noteText, removeIfEmpty, updateMeta, watchRemoval } from "./notes.ts";
+import { LocalStoreError, type LocalStore, type UpdateFeed } from "./index.ts";
+import {
+  NOTES_INDEX_DOC,
+  TRASH_MS,
+  deriveMeta,
+  expiredTrash,
+  getNote,
+  noteText,
+  removeIfEmpty,
+  removeNote,
+  restoreNote,
+  updateMeta,
+  watchRemoval,
+} from "./notes.ts";
 
 export interface Save {
   state: SaveState;
@@ -52,12 +66,16 @@ interface Open {
   timer: ReturnType<typeof setTimeout> | undefined;
   /** Stops watching it, while it is open here. */
   unwatch: (() => void) | null;
+  /** Deleted for good from the trash (by any window): its entry is never written again. */
+  purged: boolean;
   /** A close under way: true once closed for good. */
   closing: Promise<boolean> | null;
 }
 
 export class Notebook {
   private readonly open = new Map<string, Open>();
+  /** Notes whose data is being deleted now. */
+  private readonly purging = new Set<string>();
   private readonly metaDelayMs: number;
   private readonly now: () => number;
 
@@ -89,6 +107,7 @@ export class Notebook {
    * needs one `leave`.
    */
   async openNote(id: string, onState: (s: Save) => void): Promise<LocalDoc> {
+    if (this.purging.has(id)) throw new LocalStoreError("not_found");
     for (;;) {
       const o = this.open.get(id);
       if (!o) break;
@@ -114,6 +133,7 @@ export class Notebook {
       dirty: false,
       timer: undefined,
       unwatch: null,
+      purged: false,
       closing: null,
     };
     this.open.set(id, o);
@@ -179,6 +199,42 @@ export class Notebook {
     await legacy.close().catch(() => {});
   }
 
+  /** True once a note open here was deleted for good from the trash (here or in another window). */
+  isPurged(id: string): boolean {
+    return this.open.get(id)?.purged === true;
+  }
+
+  /** Takes a note out of the trash; false if it is not there or is being deleted. */
+  restore(id: string): boolean {
+    if (this.purging.has(id)) return false;
+    return restoreNote(this.index.doc, id);
+  }
+
+  /**
+   * Deletes for good the notes in the trash for 30 days or more, except those open here:
+   * first their data, then their entry, so a failure leaves them in the trash for next time.
+   * Returns the ids deleted.
+   */
+  async purgeTrash(): Promise<string[]> {
+    const due = expiredTrash(this.index.doc, this.now() - TRASH_MS).filter(
+      (id) => id !== NOTES_INDEX_DOC && !this.open.has(id) && !this.purging.has(id),
+    );
+    const done: string[] = [];
+    for (const id of due) this.purging.add(id);
+    for (const id of due) {
+      try {
+        await this.store.purgeDoc(id);
+        removeNote(this.index.doc, id);
+        done.push(id);
+      } catch {
+        // stays in the trash: tried again next time
+      } finally {
+        this.purging.delete(id);
+      }
+    }
+    return done;
+  }
+
   /** Stops saving the list (the window is going away). */
   close(): Promise<void> {
     return this.index.close().catch(() => {});
@@ -195,20 +251,33 @@ export class Notebook {
       o.timer = setTimeout(() => this.syncMeta(o, false), this.metaDelayMs);
     };
     doc.doc.on("update", onUpdate);
-    // Another window took it off the list as empty while this one has text in it.
+    // Whether the entry was in the trash when last seen: once removed it cannot be read.
+    let trashed = getNote(this.index.doc, o.id)?.deletedAt !== undefined;
+    const onIndex = () => {
+      const entry = getNote(this.index.doc, o.id);
+      if (entry) trashed = entry.deletedAt !== undefined;
+    };
+    this.index.doc.on("update", onIndex);
     const stopWatch = watchRemoval(this.index.doc, o.id, () => {
+      // Taken off from the trash: deleted for good, its data is gone. Leave it gone.
+      if (trashed) {
+        o.purged = true;
+        return;
+      }
+      // Another window took it off the list as empty while this one has text in it.
       const meta = deriveMeta(noteText(doc.doc));
       if (o.refs > 0 && meta.title !== "") updateMeta(this.index.doc, o.id, meta, this.now());
     });
     o.unwatch = () => {
       clearTimeout(o.timer);
       doc.doc.off("update", onUpdate);
+      this.index.doc.off("update", onIndex);
       stopWatch();
     };
   }
 
   private syncMeta(o: Open, leaving: boolean): void {
-    if (!o.doc) return;
+    if (!o.doc || o.purged) return;
     clearTimeout(o.timer);
     const meta = deriveMeta(noteText(o.doc.doc));
     if (leaving && meta.title === "") {

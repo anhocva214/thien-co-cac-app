@@ -29,6 +29,8 @@ export interface StoreBackend {
   append(docId: string, blob: Bytes): Promise<number>;
   load(docId: string): Promise<LoadedBlobs>;
   compact(docId: string, blob: Bytes, uptoId: number): Promise<void>;
+  /** Deletes every stored blob of the document, for good. */
+  purge?(docId: string): Promise<void>;
   keyCheckGet(): Promise<Bytes | null>;
   keyCheckSet(blob: Bytes): Promise<void>;
 }
@@ -203,6 +205,14 @@ export class LocalStore {
     checkDocId(docId);
     if (!Number.isSafeInteger(uptoId) || uptoId < 1) throw new LocalStoreError("unknown_update");
     await call(() => this.backend.compact(docId, seal(this.key, "snapshot", docId, snapshot), uptoId));
+  }
+
+  /** Deletes the document's data from the store, for good (the trash, after 30 days). */
+  async purgeDoc(docId: string): Promise<void> {
+    checkDocId(docId);
+    const purge = this.backend.purge?.bind(this.backend);
+    if (!purge) throw new LocalStoreError("storage_error");
+    await call(() => purge(docId));
   }
 
   /**

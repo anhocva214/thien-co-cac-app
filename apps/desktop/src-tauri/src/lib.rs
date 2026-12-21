@@ -141,6 +141,11 @@ fn store_compact(state: tauri::State<'_, AppStore>, doc_id: String, blob: String
 }
 
 #[tauri::command(async)]
+fn store_purge(state: tauri::State<'_, AppStore>, doc_id: String) -> CmdResult<()> {
+    with_store(&state, |s| s.purge(&doc_id))
+}
+
+#[tauri::command(async)]
 fn key_check_get(state: tauri::State<'_, AppStore>) -> CmdResult<Option<String>> {
     with_store(&state, |s| s.key_check()).map(|v| v.as_deref().map(encode))
 }
@@ -175,6 +180,7 @@ pub fn run() {
             store_append,
             store_load,
             store_compact,
+            store_purge,
             key_check_get,
             key_check_set,
             open_note_window,

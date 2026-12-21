@@ -115,8 +115,10 @@ function Menu({ editor }: { editor: Editor }) {
   );
 }
 
-export function NoteEditor({ note }: { note: LocalDoc }) {
+/** `readOnly`: shown, not edited (a note in the trash). */
+export function NoteEditor({ note, readOnly = false }: { note: LocalDoc; readOnly?: boolean }) {
   const editor = useEditor({
+    editable: !readOnly,
     extensions: [
       StarterKit.configure({
         // Undo/redo must come from Yjs, not ProseMirror, when the content is a Y.Doc.
@@ -157,6 +159,10 @@ export function NoteEditor({ note }: { note: LocalDoc }) {
   });
 
   useEffect(() => {
+    if (editor && editor.isEditable === readOnly) editor.setEditable(!readOnly);
+  }, [editor, readOnly]);
+
+  useEffect(() => {
     if (!editor) return;
     const dom = editor.view.dom;
     // A link in the note never makes the window itself navigate, whatever the click.
@@ -173,7 +179,7 @@ export function NoteEditor({ note }: { note: LocalDoc }) {
 
   return (
     <>
-      {editor ? <Menu editor={editor} /> : null}
+      {editor && !readOnly ? <Menu editor={editor} /> : null}
       <EditorContent editor={editor} className="editor" />
     </>
   );

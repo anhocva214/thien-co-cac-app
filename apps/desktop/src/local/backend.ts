@@ -32,6 +32,9 @@ export const tauriBackend: StoreBackend = {
   async compact(docId, blob, uptoId) {
     await invoke("store_compact", { docId, blob: toBase64(blob), uptoId });
   },
+  async purge(docId) {
+    await invoke("store_purge", { docId });
+  },
   async keyCheckGet() {
     const out = await invoke<string | null>("key_check_get");
     return out === null ? null : fromBase64(out);

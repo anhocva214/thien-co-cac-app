@@ -222,6 +222,18 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes every update and the snapshot of `doc_id`, atomically: the note is gone for
+    /// good (a note in the trash for 30 days). Freed pages may keep the old ciphertext until
+    /// SQLite reuses them; it stays unreadable without the key.
+    pub fn purge(&mut self, doc_id: &str) -> Result<()> {
+        check_doc_id(doc_id)?;
+        let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute("DELETE FROM updates WHERE doc_id = ?1", [doc_id])?;
+        tx.execute("DELETE FROM snapshots WHERE doc_id = ?1", [doc_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The encrypted known value the WebView uses to tell a wrong local key from a right one.
     pub fn key_check(&self) -> Result<Option<Vec<u8>>> {
         Ok(self
@@ -331,6 +343,33 @@ mod tests {
         assert_eq!(a.updates, vec![StoredUpdate { id: a1, blob: b"a1".to_vec() }, StoredUpdate { id: a2, blob: b"a2".to_vec() }]);
         assert_eq!(s.load("b").unwrap().updates.len(), 1);
         assert_eq!(s.load("missing").unwrap(), LoadedDoc::default());
+    }
+
+    #[test]
+    fn purge_deletes_one_document_and_nothing_else() {
+        let dir = TempDir::new("purge");
+        let mut s = Store::open(&dir.db()).unwrap();
+        s.append("a", b"a1").unwrap();
+        let a2 = s.append("a", b"a2").unwrap();
+        s.append("a", b"a3").unwrap();
+        s.compact("a", b"snap", a2).unwrap();
+        let b1 = s.append("b", b"b1").unwrap();
+        s.set_key_check(b"check").unwrap();
+        s.purge("a").unwrap();
+        assert_eq!(s.load("a").unwrap(), LoadedDoc::default());
+        assert_eq!(s.load("b").unwrap().updates, vec![StoredUpdate { id: b1, blob: b"b1".to_vec() }]);
+        assert_eq!(s.key_check().unwrap().as_deref(), Some(&b"check"[..]));
+        s.purge("a").unwrap(); // already gone: fine
+        s.purge("missing").unwrap();
+        assert!(matches!(s.purge("../a"), Err(StoreError::InvalidDocId)));
+        // A note written again after its purge starts afresh.
+        let again = s.append("a", b"new").unwrap();
+        assert!(again > b1);
+        assert_eq!(s.load("a").unwrap().updates.len(), 1);
+        drop(s);
+        let mut s = Store::open(&dir.db()).unwrap();
+        assert_eq!(s.load("a").unwrap().updates[0].blob, b"new");
+        assert!(s.load("a").unwrap().snapshot.is_none());
     }
 
     #[test]

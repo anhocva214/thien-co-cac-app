@@ -1,4 +1,4 @@
-/** The main window's left column: new note, tags to filter by, and the notes. */
+/** The main window's left column: new note, tags to filter by, the notes, and the trash. */
 import type { NoteEntry } from "@ghichu/local-store/notes";
 
 interface Props {
@@ -6,13 +6,15 @@ interface Props {
   tags: { tag: string; count: number }[];
   tag: string | null;
   selected: string | null;
+  trashCount: number;
   onTag: (tag: string | null) => void;
   onSelect: (id: string) => void;
   onNew: () => void;
   onPin: (id: string, pinned: boolean) => void;
+  onTrash: () => void;
 }
 
-export function NoteList({ notes, tags, tag, selected, onTag, onSelect, onNew, onPin }: Props) {
+export function NoteList({ notes, tags, tag, selected, trashCount, onTag, onSelect, onNew, onPin, onTrash }: Props) {
   return (
     <nav className="list" aria-label="Ghi chú">
       <button type="button" className="new" onClick={onNew} title="Ghi chú mới (Ctrl+N)">
@@ -59,6 +61,11 @@ export function NoteList({ notes, tags, tag, selected, onTag, onSelect, onNew, o
       </ul>
       {notes.length === 0 ? (
         <p className="muted none">{tag ? `Không còn ghi chú nào có #${tag}.` : "Chưa có ghi chú nào."}</p>
+      ) : null}
+      {trashCount > 0 ? (
+        <button type="button" className="trash-link" onClick={onTrash}>
+          Thùng rác ({trashCount})
+        </button>
       ) : null}
     </nav>
   );
