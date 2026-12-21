@@ -224,6 +224,23 @@ describe("local doc", () => {
     expect(textOf(await windowOn(b))).toBe("tự thử lại");
   });
 
+  it("knows whether anything typed is not stored yet, including a write under way", async () => {
+    const b = new FeedBackend();
+    const w = await windowOn(b, "note", { retryMs: 1_000_000 });
+    expect(w.hasUnsaved).toBe(false);
+    type(w, "x");
+    expect(w.hasUnsaved).toBe(true);
+    let duringWrite: boolean | null = null;
+    b.beforeAppend = () => (duringWrite = w.hasUnsaved);
+    await w.flush();
+    expect(duringWrite).toBe(true);
+    expect(w.hasUnsaved).toBe(false);
+    type(w, "y");
+    b.failAppends = 1;
+    await w.flush();
+    expect(w.hasUnsaved).toBe(true);
+  });
+
   it("says saved only when nothing typed is left unsaved", async () => {
     const b = new FeedBackend();
     const w = await windowOn(b);

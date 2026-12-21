@@ -5,12 +5,10 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { EditorContent, useEditor } from "@tiptap/react";
-import StarterKit from "@tiptap/starter-kit";
-import Collaboration from "@tiptap/extension-collaboration";
 import { LocalStore, LocalStoreError } from "@ghichu/local-store";
 import { LocalDoc, type SaveState } from "@ghichu/local-store/doc";
 import { tauriBackend, tauriFeed } from "./local/backend";
+import { NoteEditor } from "./editor/NoteEditor";
 import "./App.css";
 
 const DOC_ID = new URLSearchParams(window.location.search).get("doc") ?? "inbox";
@@ -40,22 +38,11 @@ function getStore(): Promise<LocalStore> {
   return storePromise;
 }
 
-function NoteEditor({ note }: { note: LocalDoc }) {
-  const editor = useEditor({
-    extensions: [
-      // Undo/redo must come from Yjs, not ProseMirror, when the content is a Y.Doc.
-      StarterKit.configure({ undoRedo: false }),
-      Collaboration.configure({ document: note.doc }),
-    ],
-    autofocus: "end",
-  });
-  return <EditorContent editor={editor} className="editor" />;
-}
-
 export default function App() {
   const [note, setNote] = useState<LocalDoc | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [save, setSave] = useState<{ state: SaveState; code?: string }>({ state: "saved" });
+  const [askClose, setAskClose] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,11 +79,17 @@ export default function App() {
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onVisibility);
     // Closing the window (X, Alt+F4) neither blurs the page nor waits for it, so the window
-    // is destroyed only after the write; at most 2 s, so a stuck write cannot trap it.
+    // is destroyed only after the write. If edits are still not stored after 2 s, ask first.
     let stopClose: (() => void) | null = null;
     let gone = false;
     void getCurrentWindow()
-      .onCloseRequested(() => Promise.race([note.flush(), new Promise((r) => setTimeout(r, 2000))]).then(() => {}))
+      .onCloseRequested(async (event) => {
+        await Promise.race([note.flush(), new Promise((r) => setTimeout(r, 2000))]);
+        if (note.hasUnsaved) {
+          event.preventDefault();
+          setAskClose(true);
+        }
+      })
       .then((stop) => (gone ? stop() : (stopClose = stop)));
     return () => {
       gone = true;
@@ -106,6 +99,11 @@ export default function App() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [note]);
+
+  // The retry got through while the question was open: nothing would be lost any more.
+  useEffect(() => {
+    if (save.state === "saved") setAskClose(false);
+  }, [save.state]);
 
   if (openError) {
     return (
@@ -131,6 +129,24 @@ export default function App() {
         </button>
       </header>
       <NoteEditor note={note} />
+      {askClose ? (
+        <div className="overlay">
+          <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
+            <p id="close-title">
+              Còn chữ chưa lưu được{save.code ? ` (${save.code})` : ""}. Đóng cửa sổ bây giờ sẽ mất phần đó.
+            </p>
+            <p className="muted">App vẫn đang thử lưu lại. Ở lại để chép phần vừa gõ ra chỗ khác nếu cần.</p>
+            <div className="actions">
+              <button type="button" autoFocus onClick={() => setAskClose(false)}>
+                Ở lại
+              </button>
+              <button type="button" className="danger" onClick={() => void getCurrentWindow().destroy()}>
+                Vẫn đóng
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

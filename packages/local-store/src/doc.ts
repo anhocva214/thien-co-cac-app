@@ -51,6 +51,7 @@ export class LocalDoc {
   private state: SaveState = "saved";
   private lastError: LocalStoreError | null = null;
   private lastWriteFailed = false;
+  private writing = false;
   /** Another window's update did not decrypt: this window is missing an edit until reopened. */
   private broken: LocalStoreError | null = null;
   private closed = false;
@@ -98,6 +99,11 @@ export class LocalDoc {
 
   get saveState(): SaveState {
     return this.state;
+  }
+
+  /** True while any edit is not known to be stored: waiting, or in a write not yet done. */
+  get hasUnsaved(): boolean {
+    return this.pending.length > 0 || this.writing;
   }
 
   /** Writes what is gathered now instead of after `flushMs` (window hidden, closing). */
@@ -154,16 +160,19 @@ export class LocalDoc {
     const batch = this.pending;
     this.pending = [];
     const merged = batch.length === 1 ? batch[0]! : Y.mergeUpdates(batch);
+    this.writing = true;
     try {
       await this.store.appendUpdate(this.docId, merged);
     } catch (e) {
       // Keep the edits, in order, ahead of anything typed meanwhile, and try again later.
       this.pending.unshift(merged);
+      this.writing = false;
       this.lastWriteFailed = true;
       this.setState("error", toStoreError(e));
       this.schedule(this.opts.retryMs);
       return;
     }
+    this.writing = false;
     this.lastWriteFailed = false;
     this.written += 1;
     if (this.pending.length === 0) this.setState("saved");

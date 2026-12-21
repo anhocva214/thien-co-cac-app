@@ -1,4 +1,5 @@
 mod keystore;
+mod links;
 mod store;
 
 use std::sync::Mutex;
@@ -7,6 +8,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::Serialize;
 use tauri::{Emitter, Manager};
+use tauri_plugin_opener::OpenerExt;
 
 use store::{Store, StoreError};
 
@@ -82,14 +84,33 @@ fn open_note_window(app: tauri::AppHandle, doc_id: String) -> CmdResult<()> {
     }
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let label = format!("note-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    let url = tauri::WebviewUrl::App(format!("index.html?doc={doc_id}").into());
-    tauri::WebviewWindowBuilder::new(&app, label, url)
-        .title("Ghi chú")
-        .inner_size(560.0, 600.0)
-        .min_inner_size(320.0, 240.0)
-        .build()
+    app_window(&app, &label, &format!("index.html?doc={doc_id}"), (560.0, 600.0), (320.0, 240.0))
         .map(|_| ())
         .map_err(|_| "window_error".to_string())
+}
+
+/// Every app window: it may only show the app's own pages (see links.rs).
+fn app_window<M: Manager<tauri::Wry>>(
+    manager: &M,
+    label: &str,
+    path: &str,
+    (width, height): (f64, f64),
+    (min_width, min_height): (f64, f64),
+) -> tauri::Result<tauri::WebviewWindow> {
+    let dev = tauri::is_dev();
+    tauri::WebviewWindowBuilder::new(manager, label, tauri::WebviewUrl::App(path.into()))
+        .title("Ghi chú")
+        .inner_size(width, height)
+        .min_inner_size(min_width, min_height)
+        .on_navigation(move |url| links::is_app_page(url, dev))
+        .build()
+}
+
+/// Opens a link from a note in the browser or mail app; anything else is refused.
+#[tauri::command(async)]
+fn open_link(app: tauri::AppHandle, url: String) -> CmdResult<()> {
+    let url = links::external_link(&url).ok_or_else(|| "link_not_allowed".to_string())?;
+    app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| "open_failed".to_string())
 }
 
 #[derive(Serialize)]
@@ -141,9 +162,12 @@ fn open_store(app: &tauri::App) -> Result<Store, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Only `open_link` opens anything: no script injected into pages, no JS permission.
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .setup(|app| {
             let opened = open_store(app).map(Mutex::new);
             app.manage(AppStore(opened));
+            app_window(app, "main", "index.html", (1100.0, 700.0), (420.0, 320.0))?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -153,7 +177,8 @@ pub fn run() {
             store_compact,
             key_check_get,
             key_check_set,
-            open_note_window
+            open_note_window,
+            open_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

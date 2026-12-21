@@ -101,3 +101,141 @@ code {
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: 12px;
 }
+
+.editor .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  height: 0;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.editor .ProseMirror a {
+  color: #2f6fdd;
+  cursor: pointer;
+}
+
+.editor ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.editor ul[data-type="taskList"] li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.editor ul[data-type="taskList"] li > label {
+  user-select: none;
+  margin-top: 2px;
+}
+
+.editor ul[data-type="taskList"] li > div {
+  flex: 1;
+}
+
+.editor ul[data-type="taskList"] li > div > p {
+  margin: 0;
+}
+
+.editor ul[data-type="taskList"] li > label input {
+  margin: 4px 0 0;
+}
+
+.editor ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.editor blockquote {
+  margin-left: 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
+.editor pre {
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: var(--line);
+  overflow-x: auto;
+}
+
+.bubble {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 15%);
+}
+
+.bubble button {
+  min-width: 28px;
+  font: inherit;
+  font-size: 13px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.bubble button:hover,
+.bubble button.on {
+  background: var(--line);
+}
+
+.bubble .link-input {
+  width: 280px;
+  font: inherit;
+  font-size: 13px;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+}
+
+.bubble .link-input[aria-invalid="true"] {
+  border-color: var(--warn);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 35%);
+}
+
+.dialog {
+  max-width: 380px;
+  padding: 16px 20px;
+  border-radius: 10px;
+  background: var(--bg);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 30%);
+}
+
+.dialog .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.dialog button {
+  font: inherit;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.dialog button.danger {
+  color: var(--warn);
+}
