@@ -32,8 +32,148 @@ body {
 
 .app {
   height: 100vh;
+  display: grid;
+  grid-template-columns: minmax(200px, 280px) 1fr;
+}
+
+.app.single {
+  grid-template-columns: 1fr;
+}
+
+.pane {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.pane .center {
+  height: auto;
+  flex: 1;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.list button {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.list .new {
+  margin: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  text-align: left;
+}
+
+.list kbd {
+  float: right;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+}
+
+.list .tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-height: 84px;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.list .tag {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--line);
+  font-size: 12px;
+}
+
+.list .tag.on {
+  background: #2f6fdd;
+  color: #fff;
+}
+
+.list .tag .count {
+  opacity: 0.7;
+}
+
+.list ul {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 0 4px 8px;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 6px;
+}
+
+.list li.on {
+  background: var(--line);
+}
+
+.list .open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.list .title,
+.list .preview {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.list .title {
+  font-weight: 600;
+}
+
+.list .title.empty,
+.list .preview {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.list .pin {
+  padding: 6px;
+  opacity: 0;
+  filter: grayscale(1);
+}
+
+.list li:hover .pin,
+.list .pin:focus-visible {
+  opacity: 0.6;
+}
+
+.list .pin.on {
+  opacity: 1;
+  filter: none;
+}
+
+.list .none {
+  padding: 0 12px;
+}
+
+.spacer {
+  flex: 1;
 }
 
 .center {
@@ -68,8 +208,11 @@ body {
   color: var(--warn);
 }
 
+.bar button.on {
+  background: var(--line);
+}
+
 .bar button {
-  margin-left: auto;
   font: inherit;
   padding: 3px 10px;
   border: 1px solid var(--line);

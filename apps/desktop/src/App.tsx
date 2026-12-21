@@ -1,17 +1,26 @@
 /**
- * Step 2 screen: one note, kept encrypted on this machine, in step with every window that
- * has it open. The note list (step 4) replaces the fixed note id.
+ * The main window: the note list on the left, the open note on the right. A window opened
+ * with `?doc=<id>` ("Mở ở cửa sổ mới") shows that note only. What happens to notes opened,
+ * left and closed, and to their list entries, is the Notebook's (packages/local-store).
  */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { LocalStore, LocalStoreError } from "@ghichu/local-store";
-import { LocalDoc, type SaveState } from "@ghichu/local-store/doc";
-import { tauriBackend, tauriFeed } from "./local/backend";
+import type { LocalDoc, SaveState } from "@ghichu/local-store/doc";
+import { Notebook, worstSave, type Save } from "@ghichu/local-store/notebook";
+import { addNote, allTags, deriveMeta, listNotes, newNoteId, noteText, setPinned } from "@ghichu/local-store/notes";
+import { tauriFeed } from "./local/backend";
+import { codeOf, getStore } from "./local/store";
 import { NoteEditor } from "./editor/NoteEditor";
+import { NoteList } from "./notes/NoteList";
 import "./App.css";
 
-const DOC_ID = new URLSearchParams(window.location.search).get("doc") ?? "inbox";
+const PARAM_DOC = new URLSearchParams(window.location.search).get("doc");
+/** A window showing one note, opened from the main window. */
+const NOTE_WINDOW = PARAM_DOC !== null;
+const LAST_NOTE = "ghichu.lastNote";
+/** The one note of steps 2 and 3, before there was a list. */
+const INBOX = "inbox";
 
 const OPEN_ERRORS: Record<string, string> = {
   key_missing:
@@ -23,60 +32,122 @@ const OPEN_ERRORS: Record<string, string> = {
   newer_schema: "Dữ liệu được tạo bởi bản app mới hơn. Hãy cập nhật app.",
 };
 
+const SAVED: Save = { state: "saved" };
 const SAVE_TEXT: Record<SaveState, string> = { saved: "Đã lưu", pending: "Đang lưu…", error: "Chưa lưu được" };
 
-const codeOf = (e: unknown) => (e instanceof LocalStoreError ? e.code : "storage_error");
-
-let storePromise: Promise<LocalStore> | null = null;
-
-/** One store per window (React StrictMode runs effects twice in dev). */
-function getStore(): Promise<LocalStore> {
-  storePromise ??= LocalStore.open(tauriBackend).catch((e: unknown) => {
-    storePromise = null;
-    throw e;
-  });
-  return storePromise;
+/** The list entries, read again after each change to the index (at most once a frame). */
+function useEntries(nb: Notebook | null) {
+  const [version, setVersion] = useState(0);
+  useEffect(() => {
+    if (!nb) return;
+    let frame = 0;
+    const onUpdate = () => {
+      frame ||= requestAnimationFrame(() => {
+        frame = 0;
+        setVersion((v) => v + 1);
+      });
+    };
+    nb.index.doc.on("update", onUpdate);
+    return () => {
+      nb.index.doc.off("update", onUpdate);
+      cancelAnimationFrame(frame);
+    };
+  }, [nb]);
+  // `version` stands for a change inside the doc, which React cannot see.
+  return useMemo(() => (nb ? listNotes(nb.index.doc) : []), [nb, version]);
 }
 
-export default function App() {
-  const [note, setNote] = useState<LocalDoc | null>(null);
-  const [openError, setOpenError] = useState<string | null>(null);
-  const [save, setSave] = useState<{ state: SaveState; code?: string }>({ state: "saved" });
-  const [askClose, setAskClose] = useState(false);
+/** A fresh editor each time a note is shown. */
+let nextEditorKey = 1;
 
+const focusEditor = () => document.querySelector<HTMLElement>(".ProseMirror")?.focus();
+const isLatinLetter = (k: string) => /^[a-z]$/i.test(k);
+
+export default function App() {
+  const [nb, setNb] = useState<Notebook | null>(null);
+  const [openError, setOpenError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<string | null>(PARAM_DOC);
+  const [note, setNote] = useState<{ doc: LocalDoc; key: number } | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
+  const [noteSave, setNoteSave] = useState<Save>(SAVED);
+  const [indexSave, setIndexSave] = useState<Save>(SAVED);
+  const [leftSave, setLeftSave] = useState<Save>(SAVED);
+  const [askClose, setAskClose] = useState(false);
+  const [tag, setTag] = useState<string | null>(null);
+  const entries = useEntries(nb);
+  // A note switched away from that could not be saved yet still shows here.
+  const save = worstSave(worstSave(noteSave, indexSave), leftSave);
+
+  /** The open note, for handlers registered once. */
+  const noteRef = useRef<LocalDoc | null>(null);
+
+  // The store and the list.
   useEffect(() => {
     let cancelled = false;
-    let opened: LocalDoc | null = null;
-    getStore()
-      .then((store) =>
-        LocalDoc.open(store, tauriFeed, DOC_ID, { onState: (state, e) => setSave({ state, code: e?.code }) }),
-      )
-      .then(
-        (d) => {
-          // A failed close keeps the note retrying on its own; nothing more to do here.
-          if (cancelled) return void d.close().catch(() => {});
-          opened = d;
-          setNote(d);
-        },
-        (e: unknown) => {
-          if (!cancelled) setOpenError(codeOf(e));
-        },
-      );
+    let opened: Notebook | null = null;
+    (async () => {
+      const store = await getStore();
+      const n = await Notebook.open(store, tauriFeed, { onIndexState: setIndexSave, onLeftState: setLeftSave });
+      if (!NOTE_WINDOW) await n.adoptLegacy(INBOX);
+      if (cancelled) return void n.close();
+      opened = n;
+      if (!NOTE_WINDOW) {
+        const list = listNotes(n.index.doc);
+        const last = localStorage.getItem(LAST_NOTE);
+        setSelected(list.some((e) => e.id === last) ? last : (list[0]?.id ?? null));
+      }
+      setNb(n);
+    })().catch((e: unknown) => {
+      if (!cancelled) setOpenError(codeOf(e));
+    });
     return () => {
       cancelled = true;
-      if (opened) void opened.close().catch(() => {});
+      if (opened) void opened.close();
     };
   }, []);
 
+  // The selected note.
   useEffect(() => {
-    if (!note) return;
-    // Write at once when the window loses focus or goes away, not 300 ms later.
-    const flush = () => void note.flush();
-    const onVisibility = () => {
-      if (document.visibilityState === "hidden") flush();
+    if (!nb || !selected) return;
+    let cancelled = false;
+    let opened: LocalDoc | null = null;
+    setNoteError(null);
+    setNoteSave(SAVED);
+    nb.openNote(selected, (s) => {
+      if (!cancelled) setNoteSave(s);
+    }).then(
+      (d) => {
+        if (cancelled) return nb.leave(d);
+        opened = d;
+        noteRef.current = d;
+        setNote({ doc: d, key: nextEditorKey++ });
+        if (!NOTE_WINDOW) localStorage.setItem(LAST_NOTE, d.docId);
+      },
+      (e: unknown) => {
+        if (!cancelled) setNoteError(codeOf(e));
+      },
+    );
+    return () => {
+      cancelled = true;
+      noteRef.current = null;
+      setNote(null);
+      if (opened) nb.leave(opened);
     };
-    window.addEventListener("blur", flush);
-    window.addEventListener("pagehide", flush);
+  }, [nb, selected]);
+
+  // Write at once when the window loses focus or goes away; ask before closing with unsaved edits.
+  useEffect(() => {
+    if (!nb) return;
+    const flush = (closing: boolean) => {
+      nb.syncAll(closing);
+      return nb.flushAll();
+    };
+    const onBlur = () => void flush(false);
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") void flush(false);
+    };
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("pagehide", onBlur);
     document.addEventListener("visibilitychange", onVisibility);
     // Closing the window (X, Alt+F4) neither blurs the page nor waits for it, so the window
     // is destroyed only after the write. If edits are still not stored after 2 s, ask first.
@@ -84,8 +155,8 @@ export default function App() {
     let gone = false;
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
-        await Promise.race([note.flush(), new Promise((r) => setTimeout(r, 2000))]);
-        if (note.hasUnsaved) {
+        await Promise.race([flush(true), new Promise((r) => setTimeout(r, 2000))]);
+        if (nb.hasUnsaved()) {
           event.preventDefault();
           setAskClose(true);
         }
@@ -94,16 +165,48 @@ export default function App() {
     return () => {
       gone = true;
       stopClose?.();
-      window.removeEventListener("blur", flush);
-      window.removeEventListener("pagehide", flush);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("pagehide", onBlur);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [note]);
+  }, [nb]);
 
   // The retry got through while the question was open: nothing would be lost any more.
   useEffect(() => {
-    if (save.state === "saved") setAskClose(false);
-  }, [save.state]);
+    if (save.state === "saved" && nb && !nb.hasUnsaved()) setAskClose(false);
+  }, [save.state, nb]);
+
+  const createNote = useCallback(() => {
+    if (!nb) return;
+    const current = noteRef.current;
+    // Already on an empty note: write there rather than stacking empty notes.
+    if (current && deriveMeta(noteText(current.doc)).title === "") return focusEditor();
+    const id = newNoteId();
+    addNote(nb.index.doc, id, Date.now());
+    setTag(null);
+    setSelected(id);
+  }, [nb]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // The letter N, or the N key when the layout does not type Latin letters.
+      const n = e.key.toLowerCase() === "n" || (!isLatinLetter(e.key) && e.code === "KeyN");
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && n) {
+        e.preventDefault();
+        if (!NOTE_WINDOW) createNote();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [createNote]);
+
+  const tags = useMemo(() => allTags(entries), [entries]);
+  const activeTag = tag !== null && tags.some((t) => t.tag === tag) ? tag : null;
+  const shown = useMemo(
+    () => (activeTag === null ? entries : entries.filter((n) => n.tags.includes(activeTag))),
+    [entries, activeTag],
+  );
+  const current = entries.find((n) => n.id === selected);
 
   if (openError) {
     return (
@@ -115,20 +218,58 @@ export default function App() {
       </main>
     );
   }
-  if (!note) return <main className="center muted">Đang mở ghi chú…</main>;
+  if (!nb) return <main className="center muted">Đang mở ghi chú…</main>;
 
   return (
-    <main className="app">
-      <header className="bar">
-        <span className={`save ${save.state}`} role={save.state === "error" ? "alert" : undefined}>
-          {SAVE_TEXT[save.state]}
-          {save.state === "error" && save.code ? ` (${save.code})` : ""}
-        </span>
-        <button type="button" onClick={() => void invoke("open_note_window", { docId: DOC_ID })}>
-          Mở ở cửa sổ mới
-        </button>
-      </header>
-      <NoteEditor note={note} />
+    <main className={NOTE_WINDOW ? "app single" : "app"}>
+      {NOTE_WINDOW ? null : (
+        <NoteList
+          notes={shown}
+          tags={tags}
+          tag={activeTag}
+          selected={selected}
+          onTag={setTag}
+          onSelect={setSelected}
+          onNew={createNote}
+          onPin={(id, pinned) => setPinned(nb.index.doc, id, pinned)}
+        />
+      )}
+      <section className="pane">
+        <header className="bar">
+          <span className={`save ${save.state}`} role={save.state === "error" ? "alert" : undefined}>
+            {SAVE_TEXT[save.state]}
+            {save.state === "error" && save.code ? ` (${save.code})` : ""}
+          </span>
+          <span className="spacer" />
+          {current ? (
+            <button
+              type="button"
+              className={current.pinned ? "on" : undefined}
+              aria-pressed={current.pinned}
+              onClick={() => setPinned(nb.index.doc, current.id, !current.pinned)}
+            >
+              {current.pinned ? "Bỏ ghim" : "Ghim"}
+            </button>
+          ) : null}
+          {!NOTE_WINDOW && note ? (
+            <button type="button" onClick={() => void invoke("open_note_window", { docId: note.doc.docId })}>
+              Mở ở cửa sổ mới
+            </button>
+          ) : null}
+        </header>
+        {noteError ? (
+          <div className="center">
+            <p>{OPEN_ERRORS[noteError] ?? "Không mở được ghi chú này."}</p>
+            <p className="muted">
+              Mã lỗi: <code>{noteError}</code>
+            </p>
+          </div>
+        ) : note ? (
+          <NoteEditor key={note.key} note={note.doc} />
+        ) : selected === null ? (
+          <div className="center muted">Chưa có ghi chú nào. Bấm Ctrl+N để viết.</div>
+        ) : null}
+      </section>
       {askClose ? (
         <div className="overlay">
           <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">

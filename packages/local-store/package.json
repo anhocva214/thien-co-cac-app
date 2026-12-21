@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./doc": "./src/doc.ts"
+    "./doc": "./src/doc.ts",
+    "./notes": "./src/notes.ts",
+    "./notebook": "./src/notebook.ts"
   },
   "scripts": {
     "typecheck": "tsc -p tsconfig.json"
