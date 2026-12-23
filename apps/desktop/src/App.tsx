@@ -8,6 +8,8 @@
  * The app lives in the tray (src-tauri/src/shell.rs): closing the main window hides it, and
  * the `?quick` window, hidden until Ctrl+Alt+N, takes a new note each time (Esc puts it
  * away). "Thoát" tells every window to write what it holds and go.
+ * Signed in, the main window also runs the sync engine (account/useAccount.ts), hidden or not.
+ * On a phone (platform.ts) the same page shows the list or the open note, one at a time.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -36,6 +38,9 @@ import { NoteList } from "./notes/NoteList";
 import { TrashList } from "./notes/TrashList";
 import { Palette, type Command } from "./notes/Palette";
 import { exportNotes, type Exported } from "./notes/exportNotes";
+import { AccountDialog, RecoveryWords, SyncLine } from "./account/AccountDialog";
+import { useAccount } from "./account/useAccount";
+import { MOBILE } from "./platform";
 import "./App.css";
 
 const PARAMS = new URLSearchParams(window.location.search);
@@ -56,12 +61,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** The one note of steps 2 and 3, before there was a list. */
 const INBOX = "inbox";
 
+const KEY_STORE = MOBILE ? "kho khóa của điện thoại" : "Windows Credential Manager";
 const OPEN_ERRORS: Record<string, string> = {
   key_missing:
-    "Không thấy khóa của máy này trong Windows Credential Manager. Ghi chú trên máy vẫn còn nguyên, nhưng chưa đọc được.",
-  key_invalid: "Khóa trong Windows Credential Manager không đúng định dạng. Ghi chú trên máy vẫn còn nguyên.",
+    `Không thấy khóa của máy này trong ${KEY_STORE}. Ghi chú trên máy vẫn còn nguyên, nhưng chưa đọc được.`,
+  key_invalid: `Khóa trong ${KEY_STORE} không đúng định dạng. Ghi chú trên máy vẫn còn nguyên.`,
   wrong_key: "Khóa hiện có không mở được ghi chú trên máy này. Ghi chú vẫn còn nguyên, app không ghi gì thêm.",
-  key_store_unavailable: "Không dùng được Windows Credential Manager.",
+  key_store_unavailable: `Không dùng được ${KEY_STORE}.`,
   corrupt: "Một phần dữ liệu ghi chú bị hỏng nên app không mở, để tránh mất thêm.",
   newer_schema: "Dữ liệu được tạo bởi bản app mới hơn. Hãy cập nhật app.",
 };
@@ -128,6 +134,8 @@ export default function App() {
   const [onTop, setOnTop] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<(Exported & { error?: undefined }) | { error: string } | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const account = useAccount(SINGLE ? null : nb);
   const version = useIndexVersion(nb);
   // `version` stands for a change inside the index doc, which React cannot see.
   const entries = useMemo(() => (nb ? listNotes(nb.index.doc) : []), [nb, version]);
@@ -167,7 +175,8 @@ export default function App() {
       if (!SINGLE) await n.adoptLegacy(INBOX);
       if (cancelled) return void n.close();
       opened = n;
-      if (!SINGLE) {
+      // A phone starts at the list.
+      if (!SINGLE && !MOBILE) {
         const list = listNotes(n.index.doc);
         const last = localStorage.getItem(LAST_NOTE);
         setSelected(list.some((e) => e.id === last) ? last : (list[0]?.id ?? null));
@@ -329,7 +338,7 @@ export default function App() {
   // The main and quick-note windows hide when closed: the app stays in the tray for
   // Ctrl+Alt+N. Registered at once, so a close while loading hides too.
   useEffect(() => {
-    if (NOTE_WINDOW) return;
+    if (NOTE_WINDOW || MOBILE) return;
     let stop: (() => void) | null = null;
     let gone = false;
     void getCurrentWindow()
@@ -448,12 +457,12 @@ export default function App() {
 
   // What the tray knows: whether Ctrl+Alt+N is ours, whether the app starts with Windows.
   useEffect(() => {
-    if (SINGLE) return;
+    if (SINGLE || MOBILE) return;
     void invoke<boolean>("shortcut_status").then(setShortcutOk, () => {});
   }, []);
   useEffect(() => {
     // Read again each time the search opens: the tray menu may have changed it.
-    if (!SINGLE && palette) void invoke<boolean>("autostart_get").then(setAutostart, () => {});
+    if (!SINGLE && !MOBILE && palette) void invoke<boolean>("autostart_get").then(setAutostart, () => {});
   }, [palette]);
 
   // A note window: whether it stays on top ("Ghim nổi" opens it that way).
@@ -497,8 +506,35 @@ export default function App() {
     setSelected(id);
   }, [nb]);
 
+  // Signed in: the dialog has done its work (the 24 words, if any, come next).
+  useEffect(() => {
+    if (account.phase === "in") setAccountOpen(false);
+  }, [account.phase]);
+  /** An account dialog has the window: the shortcuts behind it wait. */
+  const inDialog = accountOpen || account.words !== null;
+
+  // A phone's Back button closes what is open, the topmost first; at the list it leaves the
+  // app. The page keeps one history entry for as long as there is something to close.
+  useEffect(() => {
+    if (!MOBILE) return;
+    const something = palette || accountOpen || selected !== null || view === "trash";
+    const held = history.state === "open";
+    if (something && !held) history.pushState("open", "");
+    else if (!something && held) history.back();
+    const onBack = () => {
+      if (history.state === "open") return;
+      if (palette) setPalette(false);
+      else if (accountOpen) setAccountOpen(false);
+      else if (selected !== null) setSelected(null);
+      else setView("notes");
+    };
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, [palette, accountOpen, selected, view]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (inDialog && (isCtrlKey(e, "n") || isCtrlKey(e, "k"))) return e.preventDefault();
       if (isCtrlKey(e, "n")) {
         e.preventDefault();
         if (SINGLE) return;
@@ -515,7 +551,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [createNote, nb]);
+  }, [createNote, nb, inDialog]);
 
   // Esc puts the quick note away, before the editor sees it (it takes Esc for itself), except
   // in a box of its own (the link box closes on Esc) or during an IME composition.
@@ -552,7 +588,7 @@ export default function App() {
     trashNote(nb.index.doc, current.id, Date.now());
     // An empty note leaves the list anyway once left: nothing to undo.
     setUndo(title ? { id: current.id, title } : null);
-    setSelected(next?.id ?? null);
+    setSelected(MOBILE ? null : (next?.id ?? null));
   }, [nb, current, shown]);
 
   const restore = useCallback(
@@ -568,7 +604,7 @@ export default function App() {
 
   const showNotes = useCallback(() => {
     setView("notes");
-    if (inTrash) setSelected(entries[0]?.id ?? null);
+    if (inTrash) setSelected(MOBILE ? null : (entries[0]?.id ?? null));
   }, [inTrash, entries]);
 
   const openNote = useCallback(
@@ -585,7 +621,7 @@ export default function App() {
 
   const commands = useMemo<Command[]>(() => {
     if (!nb) return [];
-    const list: Command[] = [{ id: "new", label: "Ghi chú mới", hint: "Ctrl+N", run: createNote }];
+    const list: Command[] = [{ id: "new", label: "Ghi chú mới", hint: MOBILE ? undefined : "Ctrl+N", run: createNote }];
     if (current) {
       list.push({ id: "trash", label: "Xóa ghi chú này", run: trashCurrent });
       list.push({
@@ -603,7 +639,7 @@ export default function App() {
         ? { id: "notes", label: "Quay lại danh sách ghi chú", run: showNotes }
         : { id: "open-trash", label: `Mở thùng rác (${trash.length})`, run: () => setView("trash") },
     );
-    if (note && !inTrash) {
+    if (note && !inTrash && !MOBILE) {
       const docId = note.doc.docId;
       list.push({ id: "window", label: "Mở ghi chú này ở cửa sổ mới", run: () => void invoke("open_note_window", { docId }) });
       list.push({
@@ -619,6 +655,13 @@ export default function App() {
         list.push({ id: `tag:${t.tag}`, label: `Lọc theo #${t.tag}`, onlyWhenTyped: true, run: () => setTag(t.tag) });
       }
     }
+    list.push({
+      id: "account",
+      label: account.phase === "in" ? "Tài khoản và thiết bị" : "Đăng nhập để đồng bộ",
+      onlyWhenTyped: true,
+      run: () => setAccountOpen(true),
+    });
+    if (MOBILE) return list;
     list.push({ id: "export", label: "Xuất tất cả ghi chú ra file .md…", onlyWhenTyped: true, run: () => void runExport() });
     if (autostart !== null) {
       const on = !autostart;
@@ -647,6 +690,7 @@ export default function App() {
     trash.length,
     runExport,
     autostart,
+    account.phase,
   ]);
 
   // The search closed: give the keyboard back to where it was, unless something took it.
@@ -700,7 +744,7 @@ export default function App() {
   }
 
   return (
-    <main className={SINGLE ? "app single" : "app"}>
+    <main className={SINGLE ? "app single" : MOBILE ? `app single mobile${selected === null ? "" : " reading"}` : "app"}>
       {SINGLE ? null : view === "trash" ? (
         <TrashList
           notes={trash}
@@ -722,10 +766,17 @@ export default function App() {
           onNew={createNote}
           onPin={(id, pinned) => setPinned(nb.index.doc, id, pinned)}
           onTrash={() => setView("trash")}
+          onSearch={MOBILE ? () => setPalette(true) : undefined}
+          footer={<SyncLine account={account} onOpen={() => setAccountOpen(true)} />}
         />
       )}
       <section className="pane">
         <header className="bar">
+          {MOBILE ? (
+            <button type="button" aria-label="Quay lại danh sách" onClick={() => setSelected(null)}>
+              ←
+            </button>
+          ) : null}
           <span className={`save ${save.state}`} role={save.state === "error" ? "alert" : undefined}>
             {SAVE_TEXT[save.state]}
             {save.state === "error" && save.code ? ` (${save.code})` : ""}
@@ -742,7 +793,7 @@ export default function App() {
               {current.pinned ? "Bỏ ghim" : "Ghim"}
             </button>
           ) : null}
-          {!SINGLE && note && !inTrash ? (
+          {!SINGLE && !MOBILE && note && !inTrash ? (
             <>
               <button type="button" onClick={() => void invoke("open_note_window", { docId: note.doc.docId })}>
                 Mở ở cửa sổ mới
@@ -814,6 +865,15 @@ export default function App() {
           commands={commands}
           onOpen={openNote}
           onClose={() => setPalette(false)}
+        />
+      ) : null}
+      {account.words !== null ? (
+        <RecoveryWords words={account.words} onConfirm={account.confirmWords} />
+      ) : accountOpen ? (
+        <AccountDialog
+          account={account}
+          titleOf={(id) => getNote(nb.index.doc, id)?.title || "Danh sách ghi chú"}
+          onClose={() => setAccountOpen(false)}
         />
       ) : null}
       {undo ? (

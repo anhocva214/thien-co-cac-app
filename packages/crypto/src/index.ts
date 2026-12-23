@@ -273,6 +273,27 @@ export function deriveAccountKeys(masterKey: Bytes): AccountKeys {
   };
 }
 
+const NOTE_ID_DOMAIN = "ghichu/note-id/v1";
+const NOTE_KEY_DOMAIN = "ghichu/note-key/v1";
+
+/**
+ * The server-side id and the document key of one of the account's own notes, from its id on
+ * the device. Derived, not random, for two reasons:
+ * - Devices need no agreement: whichever device uploads a note first, the others find the
+ *   same id and key. The server sees ids that say nothing about the note.
+ * - The key does not come from the server. A key read back from the server's sealed copy could
+ *   be one the server made itself (anyone can seal to a public key), and new text would then
+ *   be encrypted for it.
+ * One note's key tells nothing about another's, so a single key can be shared later.
+ */
+export function deriveNoteSecrets(masterKey: Bytes, localId: string): { noteId: string; docKey: Bytes } {
+  if (masterKey.length !== 32) throw new CryptoError("invalid master key");
+  if (!localId || localId.length > MAX_ID_LENGTH) throw new CryptoError("invalid noteId");
+  const derive = (domain: string) =>
+    sodium.crypto_generichash(32, lengthPrefixed([encoder.encode(domain), encoder.encode(localId)]), masterKey);
+  return { noteId: toBase64(derive(NOTE_ID_DOMAIN).subarray(0, 24)), docKey: derive(NOTE_KEY_DOMAIN) };
+}
+
 export function generateMasterKey(): Bytes {
   return sodium.randombytes_buf(32);
 }

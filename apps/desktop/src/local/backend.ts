@@ -2,7 +2,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fromBase64, toBase64 } from "@ghichu/crypto";
-import type { LoadedBlobs, StoreBackend, UpdateFeed } from "@ghichu/local-store";
+import type { AppendedBlob, LoadedBlobs, StoreBackend, UpdateFeed } from "@ghichu/local-store";
 
 interface LoadOut {
   snapshot: string | null;
@@ -44,11 +44,36 @@ export const tauriBackend: StoreBackend = {
   },
 };
 
-/** The `doc-updated` event the Rust core sends every window after each append. */
+type Listener = (e: AppendedBlob) => void;
+const listeners = new Set<Listener>();
+let listening: Promise<unknown> | null = null;
+
+/**
+ * The `doc-updated` event the Rust core sends every window after each append. One Tauri
+ * listener serves the whole window: syncing opens every note, and each would decode every blob.
+ */
 export const tauriFeed: UpdateFeed = {
-  subscribe(listener) {
-    return listen<DocUpdated>("doc-updated", ({ payload }) =>
-      listener({ docId: payload.docId, id: payload.id, blob: fromBase64(payload.blob) }),
-    );
+  async subscribe(listener) {
+    // Its own function each time, so the same one subscribed twice is still two.
+    const own: Listener = (e) => listener(e);
+    listeners.add(own);
+    listening ??= listen<DocUpdated>("doc-updated", ({ payload }) => {
+      const e = { docId: payload.docId, id: payload.id, blob: fromBase64(payload.blob) };
+      for (const l of [...listeners]) {
+        try {
+          l(e);
+        } catch {
+          console.error("a doc-updated listener failed"); // the others still hear of it
+        }
+      }
+    });
+    try {
+      await listening;
+    } catch (e) {
+      listening = null;
+      listeners.delete(own);
+      throw e;
+    }
+    return () => listeners.delete(own);
   },
 };

@@ -253,10 +253,18 @@ fn default_autostart(app: &AppHandle) {
     }
 }
 
-pub fn setup(app: &tauri::App) -> tauri::Result<()> {
-    let handle = app.handle().clone();
+/// Takes Ctrl+Alt+N and sets up what the commands in this file read. Must run before any window
+/// exists: building one window lets the page of another run, and a page that asks for this
+/// state before it is there takes the whole app down.
+pub fn prepare(app: &tauri::App) {
     let shortcut_ok = app.global_shortcut().register(quick_shortcut()).is_ok();
     app.manage(Shell { shortcut_ok, autostart_item: Mutex::new(None), quitting: Mutex::default() });
+}
+
+/// The tray and starting with Windows.
+pub fn setup(app: &tauri::App) -> tauri::Result<()> {
+    let handle = app.handle().clone();
+    let shortcut_ok = app.state::<Shell>().shortcut_ok;
     default_autostart(&handle);
 
     let quick_label = if shortcut_ok {

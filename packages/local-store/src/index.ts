@@ -216,6 +216,20 @@ export class LocalStore {
   }
 
   /**
+   * A small value kept under `id`, encrypted like a document; each write replaces the last.
+   * For one writer at a time (the sync position of a note), and never for a document's id.
+   */
+  async putRecord(id: string, value: Bytes): Promise<void> {
+    const at = await this.appendUpdate(id, value);
+    await this.compact(id, value, at);
+  }
+
+  async getRecord(id: string): Promise<Bytes | null> {
+    const { snapshot, updates } = await this.loadDoc(id);
+    return updates[updates.length - 1] ?? snapshot; // an update is left only if the app died inside putRecord
+  }
+
+  /**
    * Calls `onUpdate` with each update appended to `docId` from now on, by any window. A blob
    * that does not decrypt goes to `onCorrupt` instead and is not applied.
    */

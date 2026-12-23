@@ -58,6 +58,8 @@ export interface DeviceInfo {
   createdAt: string;
   lastSeenAt: string;
   revoked: boolean;
+  /** Has a session that still works. Signing in again makes a new device; the old one stays listed. */
+  signedIn: boolean;
   current: boolean;
 }
 
@@ -68,7 +70,11 @@ export interface AccountClientOptions {
    * server proves a different key (protects against a server swapped behind our back).
    */
   serverPublicKey?: string;
+  /** How long one request may take before it counts as no network. */
+  timeoutMs?: number;
 }
+
+const TIMEOUT_MS = 30_000;
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -108,6 +114,7 @@ export class AccountClient {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? TIMEOUT_MS),
       });
     } catch {
       throw new AccountApiError("network");

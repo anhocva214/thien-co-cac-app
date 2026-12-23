@@ -41,18 +41,56 @@ fn encode(bytes: &[u8]) -> String {
 
 #[tauri::command(async)]
 fn local_key(state: tauri::State<'_, AppStore>) -> CmdResult<String> {
-    #[cfg(windows)]
-    {
-        let secrets = keystore::windows::CredentialManager::new().map_err(|_| "key_store_unavailable".to_string())?;
-        let mutex = state.0.as_ref().map_err(|code| code.clone())?;
-        let mut guard = mutex.lock().map_err(|_| "storage_error".to_string())?;
-        keystore::local_key(&mut guard, &secrets).map(|k| encode(&k)).map_err(|e| e.code().to_string())
+    let secrets = keystore::os::OsSecret::local_key().map_err(|_| "key_store_unavailable".to_string())?;
+    let mutex = state.0.as_ref().map_err(|code| code.clone())?;
+    let mut guard = mutex.lock().map_err(|_| "storage_error".to_string())?;
+    keystore::local_key(&mut guard, &secrets).map(|k| encode(&k)).map_err(|e| e.code().to_string())
+}
+
+/// The signed-in session (account keys, device key, token) as the page wrote it. Only the main
+/// window signs in and syncs, so only it may ask.
+#[tauri::command(async)]
+fn session_get(window: tauri::WebviewWindow) -> CmdResult<Option<String>> {
+    session(&window, |s| match keystore::SecretStore::get(s)? {
+        Some(bytes) => String::from_utf8(bytes).map(Some).map_err(|e| e.to_string()),
+        None => Ok(None),
+    })
+}
+
+#[tauri::command(async)]
+fn session_set(window: tauri::WebviewWindow, value: String) -> CmdResult<()> {
+    if value.len() > keystore::MAX_SESSION_BYTES {
+        return Err("session_too_large".into());
     }
-    #[cfg(not(windows))]
-    {
-        let _ = state;
-        Err("key_store_unavailable".into())
+    session(&window, |s| keystore::SecretStore::set(s, value.as_bytes()))
+}
+
+#[tauri::command(async)]
+fn session_clear(window: tauri::WebviewWindow) -> CmdResult<()> {
+    session(&window, |s| s.clear())
+}
+
+fn session<T>(window: &tauri::WebviewWindow, f: impl FnOnce(&keystore::os::OsSecret) -> Result<T, String>) -> CmdResult<T> {
+    if window.label() != "main" {
+        return Err("forbidden".into());
     }
+    keystore::os::OsSecret::session().and_then(|s| f(&s)).map_err(|_| "key_store_unavailable".to_string())
+}
+
+/// This machine's name, to tell the account's devices apart.
+#[tauri::command]
+fn device_name() -> Option<String> {
+    let (system, name) = if cfg!(windows) {
+        ("Windows", std::env::var("COMPUTERNAME").ok()?)
+    } else if cfg!(target_os = "android") {
+        // The page cannot tell: newer WebViews hide the model from it.
+        let out = std::process::Command::new("getprop").arg("ro.product.model").output().ok()?;
+        ("Android", String::from_utf8(out.stdout).ok()?)
+    } else {
+        return None;
+    };
+    let name = name.trim();
+    if name.is_empty() { None } else { Some(format!("{system} ({name})")) }
 }
 
 /// Sent to every window after each append, the sender included (it already has the update,
@@ -81,6 +119,14 @@ fn store_append(app: tauri::AppHandle, state: tauri::State<'_, AppStore>, doc_id
 
 /// Opens `doc_id` in a new window ("note-N"; capabilities/default.json lets those windows
 /// use the store too). `floating` ("Ghim nổi"): a small window that stays on top of others.
+/// A phone has one window only.
+#[cfg(not(desktop))]
+#[tauri::command(async)]
+fn open_note_window() -> CmdResult<()> {
+    Err("unsupported".into())
+}
+
+#[cfg(desktop)]
 #[tauri::command(async)]
 fn open_note_window(app: tauri::AppHandle, doc_id: String, floating: Option<bool>) -> CmdResult<()> {
     if !store::valid_doc_id(&doc_id) {
@@ -319,6 +365,7 @@ pub fn run() {
             app.manage(ExportState::default());
             #[cfg(desktop)]
             {
+                shell::prepare(app);
                 let hidden = std::env::args().any(|a| a == shell::HIDDEN_ARG);
                 // A hidden window must not take the keyboard from the app the user is in.
                 app_window(app, shell::MAIN, "index.html", (1100.0, 700.0), (420.0, 320.0))
@@ -340,6 +387,10 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             local_key,
+            session_get,
+            session_set,
+            session_clear,
+            device_name,
             store_append,
             store_load,
             store_compact,

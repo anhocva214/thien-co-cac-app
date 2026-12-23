@@ -25,6 +25,13 @@ export interface HttpOptions {
   log: (line: string) => void;
 }
 
+/**
+ * Where the app's own pages come from: Tauri on Windows and Android, on macOS and iOS, and the
+ * development server. Only these may read answers from a page. Sessions travel in a header the
+ * app sets itself, never in cookies, so no origin gets credentials.
+ */
+const APP_ORIGINS = new Set(["http://tauri.localhost", "tauri://localhost", "http://localhost:1420"]);
+
 declare module "fastify" {
   interface FastifyRequest {
     session?: Session;
@@ -47,6 +54,20 @@ export function buildHttp(accounts: Accounts, options: HttpOptions): FastifyInst
     return reply.status(500).send({ error: "internal" });
   });
   app.setNotFoundHandler((_req, reply) => reply.status(404).send({ error: "not_found" }));
+
+  app.addHook("onRequest", async (req, reply) => {
+    const origin = req.headers.origin;
+    reply.header("Vary", "Origin");
+    if (origin === undefined || !APP_ORIGINS.has(origin)) return;
+    reply.header("Access-Control-Allow-Origin", origin);
+    if (req.method !== "OPTIONS") return;
+    return reply
+      .header("Access-Control-Allow-Methods", "GET, POST, DELETE")
+      .header("Access-Control-Allow-Headers", "authorization, content-type")
+      .header("Access-Control-Max-Age", "600")
+      .status(204)
+      .send();
+  });
 
   const requireSession = async (req: FastifyRequest) => {
     const header = req.headers.authorization;

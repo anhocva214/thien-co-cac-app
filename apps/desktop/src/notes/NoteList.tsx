@@ -1,4 +1,5 @@
 /** The main window's left column: new note, tags to filter by, the notes, and the trash. */
+import type { ReactNode } from "react";
 import type { NoteEntry } from "@ghichu/local-store/notes";
 
 interface Props {
@@ -12,14 +13,23 @@ interface Props {
   onNew: () => void;
   onPin: (id: string, pinned: boolean) => void;
   onTrash: () => void;
+  /** A phone, which has no Ctrl+K: a button for it. */
+  onSearch?: () => void;
+  /** Under the list: how syncing goes. */
+  footer: ReactNode;
 }
 
-export function NoteList({ notes, tags, tag, selected, trashCount, onTag, onSelect, onNew, onPin, onTrash }: Props) {
+export function NoteList({ notes, tags, tag, selected, trashCount, onTag, onSelect, onNew, onPin, onTrash, onSearch, footer }: Props) {
   return (
     <nav className="list" aria-label="Ghi chú">
       <button type="button" className="new" onClick={onNew} title="Ghi chú mới (Ctrl+N)">
-        + Ghi chú mới <kbd>Ctrl+N</kbd>
+        + Ghi chú mới {onSearch ? null : <kbd>Ctrl+N</kbd>}
       </button>
+      {onSearch ? (
+        <button type="button" className="new" onClick={onSearch}>
+          Tìm ghi chú hoặc lệnh…
+        </button>
+      ) : null}
       {tags.length > 0 ? (
         <div className="tags" role="group" aria-label="Lọc theo tag">
           {tags.map((t) => (
@@ -67,6 +77,7 @@ export function NoteList({ notes, tags, tag, selected, trashCount, onTag, onSele
           Thùng rác ({trashCount})
         </button>
       ) : null}
+      {footer}
     </nav>
   );
 }

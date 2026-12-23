@@ -525,3 +525,159 @@ code {
   max-width: 60vw;
   overflow-wrap: anywhere;
 }
+
+.list .sync-line {
+  flex: none;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.list .sync-line.warn {
+  color: var(--warn);
+}
+
+.dialog.account {
+  width: min(420px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  font-size: 14px;
+}
+
+.dialog.account h2 {
+  margin: 0 0 8px;
+  font-size: 18px;
+}
+
+.dialog.account h3 {
+  margin: 16px 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dialog.account form {
+  display: grid;
+  gap: 10px;
+}
+
+.dialog.account label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.dialog.account input,
+.dialog.account textarea {
+  font: inherit;
+  font-size: 15px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  resize: vertical;
+}
+
+.dialog.account .actions {
+  margin-top: 12px;
+}
+
+.dialog button.primary {
+  border-color: transparent;
+  background: #2f6fdd;
+  color: #fff;
+}
+
+.dialog button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.dialog .error {
+  margin: 0;
+  color: var(--warn);
+}
+
+.dialog .links {
+  display: flex;
+  gap: 16px;
+  margin: 12px 0 0;
+}
+
+.dialog .links button {
+  padding: 0;
+  border: 0;
+  color: #2f6fdd;
+}
+
+.dialog .plain {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dialog .devices li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.dialog .words {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px 8px;
+  margin: 12px 0;
+  padding: 0;
+  list-style-position: inside;
+  font-family: "Cascadia Code", Consolas, monospace;
+  font-size: 13px;
+  user-select: text;
+}
+
+/* A phone: the list or the note, one at a time, with room for a finger. */
+.mobile .pane,
+.mobile.reading .list {
+  display: none;
+}
+
+.mobile.reading .pane {
+  display: flex;
+}
+
+.mobile .list {
+  border-right: 0;
+  font-size: 15px;
+}
+
+.mobile .list .new,
+.mobile .list .open,
+.mobile .list .pin,
+.mobile .list .trash-link,
+.mobile .list .sync-line {
+  min-height: 44px;
+}
+
+.mobile .list .tag,
+.mobile .bar button,
+.mobile .dialog button {
+  min-height: 36px;
+}
+
+/* No hover to bring it out. */
+.mobile .list .pin {
+  min-width: 44px;
+  opacity: 0.35;
+}
+
+.mobile .list .pin.on {
+  opacity: 1;
+}
+
+.mobile .palette li {
+  padding: 10px;
+}

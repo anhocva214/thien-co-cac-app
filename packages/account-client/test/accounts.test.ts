@@ -309,6 +309,21 @@ describe("devices and sessions", () => {
     expect(await raw("DELETE", "/v1/devices/" + "-".repeat(36), undefined, a.sessionToken)).toEqual({ status: 404, body: { error: "not_found" } });
   });
 
+  it("tells devices still signed in from those whose session ended", async () => {
+    const e = email();
+    const a = await api.register(e, PASSWORD, "A");
+    const b = await api.login(e, PASSWORD, "B");
+    const c = await api.login(e, PASSWORD, "C");
+    const expired = await api.login(e, PASSWORD, "D");
+    await api.logout(c.sessionToken);
+    await server.db.query("UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE device_id = $1", [expired.deviceId]);
+    const signedIn = async (token: string) => (await api.devices(token)).filter((d) => d.signedIn).map((d) => d.name);
+    expect(await signedIn(a.sessionToken)).toEqual(["A", "B"]);
+    await api.changePassword(a, "mật khẩu khác hẳn");
+    expect(await signedIn(a.sessionToken)).toEqual(["A"]);
+    expect((await api.devices(a.sessionToken)).map((d) => d.deviceId)).toContain(b.deviceId);
+  });
+
   it("logout ends only that session", async () => {
     const e = email();
     const a = await api.register(e, PASSWORD, "A");

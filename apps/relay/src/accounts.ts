@@ -311,8 +311,10 @@ export class Accounts {
 
   async listDevices(session: Session) {
     const rows = (
-      await this.db.query<{ id: string; name: string; sign_pub: Buffer; cert: Buffer; created_at: Date; last_seen_at: Date; revoked_at: Date | null }>(
-        "SELECT id, name, sign_pub, cert, created_at, last_seen_at, revoked_at FROM devices WHERE account_id = $1 ORDER BY created_at",
+      await this.db.query<{ id: string; name: string; sign_pub: Buffer; cert: Buffer; created_at: Date; last_seen_at: Date; revoked_at: Date | null; signed_in: boolean }>(
+        `SELECT id, name, sign_pub, cert, created_at, last_seen_at, revoked_at,
+                revoked_at IS NULL AND EXISTS (SELECT 1 FROM sessions s WHERE s.device_id = devices.id AND s.expires_at > now()) AS signed_in
+           FROM devices WHERE account_id = $1 ORDER BY created_at`,
         [session.accountId],
       )
     ).rows;
@@ -324,6 +326,7 @@ export class Accounts {
       createdAt: r.created_at.toISOString(),
       lastSeenAt: r.last_seen_at.toISOString(),
       revoked: r.revoked_at !== null,
+      signedIn: r.signed_in,
       current: r.id === session.deviceId,
     }));
   }

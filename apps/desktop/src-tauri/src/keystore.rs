@@ -1,6 +1,7 @@
 //! The local key: 32 random bytes that encrypt everything in the local database.
-//! It lives in the OS credential store (Windows Credential Manager, this machine only),
-//! never in the database file.
+//! It lives in the OS credential store (Windows Credential Manager, this machine only; on
+//! Android, encrypted by a key the system's Keystore never hands out), never in the database
+//! file. The signed-in session is kept there too, as its own entry.
 //!
 //! Safety rule: a new key is made only for a database that has never had one and holds no
 //! data. Otherwise a missing key is reported, so old notes are never overwritten with data
@@ -11,6 +12,8 @@ use std::fmt;
 use crate::store::{KeySetup, Store, StoreError};
 
 pub const KEY_BYTES: usize = 32;
+/// Windows keeps at most 2560 bytes in one credential.
+pub const MAX_SESSION_BYTES: usize = 2048;
 
 #[derive(Debug)]
 pub enum KeyError {
@@ -86,8 +89,8 @@ fn find_or_create(store: &KeySetup<'_>, secrets: &dyn SecretStore) -> Result<[u8
     Ok(key)
 }
 
-#[cfg(windows)]
-pub mod windows {
+#[cfg(any(windows, target_os = "android"))]
+pub mod os {
     use std::collections::HashMap;
 
     use keyring_core::{Entry, Error};
@@ -95,35 +98,55 @@ pub mod windows {
     use super::SecretStore;
 
     const SERVICE: &str = "com.ghichu.desktop";
-    const USER: &str = "local-key-v1";
+    const LOCAL_KEY: &str = "local-key-v1";
+    const SESSION: &str = "session-v1";
 
-    pub struct CredentialManager {
+    /// One named secret in the OS store.
+    pub struct OsSecret {
         user: &'static str,
     }
 
-    impl CredentialManager {
-        pub fn new() -> Result<CredentialManager, String> {
-            Self::with_user(USER)
+    impl OsSecret {
+        pub fn local_key() -> Result<OsSecret, String> {
+            Self::with_user(LOCAL_KEY)
         }
 
-        fn with_user(user: &'static str) -> Result<CredentialManager, String> {
+        pub fn session() -> Result<OsSecret, String> {
+            Self::with_user(SESSION)
+        }
+
+        fn with_user(user: &'static str) -> Result<OsSecret, String> {
             static INIT: std::sync::Once = std::sync::Once::new();
             let mut result = Ok(());
-            INIT.call_once(|| match windows_native_keyring_store::Store::new() {
-                Ok(store) => keyring_core::set_default_store(store),
-                Err(e) => result = Err(e.to_string()),
+            INIT.call_once(|| {
+                #[cfg(windows)]
+                let store = windows_native_keyring_store::Store::new();
+                #[cfg(target_os = "android")]
+                let store = android_native_keyring_store::Store::new();
+                match store {
+                    Ok(store) => keyring_core::set_default_store(store),
+                    Err(e) => result = Err(e.to_string()),
+                }
             });
-            result.map(|_| CredentialManager { user })
+            result.map(|_| OsSecret { user })
         }
 
         fn entry(&self) -> Result<Entry, String> {
             // "Local": kept on this machine, not copied to other machines with a roaming profile.
-            let modifiers = HashMap::from([("persistence", "Local")]);
+            let modifiers = if cfg!(windows) { HashMap::from([("persistence", "Local")]) } else { HashMap::new() };
             Entry::new_with_modifiers(SERVICE, self.user, &modifiers).map_err(|e| e.to_string())
+        }
+
+        /// Removes the secret; fine if there is none.
+        pub fn clear(&self) -> Result<(), String> {
+            match self.entry()?.delete_credential() {
+                Ok(()) | Err(Error::NoEntry) => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
         }
     }
 
-    impl SecretStore for CredentialManager {
+    impl SecretStore for OsSecret {
         fn get(&self) -> Result<Option<Vec<u8>>, String> {
             match self.entry()?.get_secret() {
                 Ok(secret) => Ok(Some(secret)),
@@ -142,15 +165,47 @@ pub mod windows {
     #[test]
     #[ignore]
     fn real_credential_manager_round_trip() {
-        let cm = CredentialManager::with_user("local-key-test-only").unwrap();
-        let _ = cm.entry().unwrap().delete_credential();
+        let cm = OsSecret::with_user("local-key-test-only").unwrap();
+        cm.clear().unwrap();
         assert_eq!(cm.get().unwrap(), None);
-        let secret: Vec<u8> = (0u8..32).collect();
+        // As long as a session may be: the store must take all of it.
+        let secret: Vec<u8> = (0..super::MAX_SESSION_BYTES).map(|i| i as u8).collect();
         cm.set(&secret).unwrap();
         let read = cm.get();
-        let _ = cm.entry().unwrap().delete_credential();
+        cm.clear().unwrap();
         assert_eq!(read.unwrap(), Some(secret));
         assert_eq!(cm.get().unwrap(), None, "test credential removed");
+        cm.clear().unwrap();
+    }
+}
+
+/// No store chosen yet for this system (macOS, iOS): the app says so instead of keeping a key
+/// somewhere weaker.
+#[cfg(not(any(windows, target_os = "android")))]
+pub mod os {
+    const NONE: &str = "no key store on this system yet";
+
+    pub struct OsSecret;
+
+    impl OsSecret {
+        pub fn local_key() -> Result<OsSecret, String> {
+            Err(NONE.into())
+        }
+        pub fn session() -> Result<OsSecret, String> {
+            Err(NONE.into())
+        }
+        pub fn clear(&self) -> Result<(), String> {
+            Err(NONE.into())
+        }
+    }
+
+    impl super::SecretStore for OsSecret {
+        fn get(&self) -> Result<Option<Vec<u8>>, String> {
+            Err(NONE.into())
+        }
+        fn set(&self, _secret: &[u8]) -> Result<(), String> {
+            Err(NONE.into())
+        }
     }
 }
 
