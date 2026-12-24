@@ -95,6 +95,14 @@ function cut(s: string, max: number): string {
 /** "#tag" at the start of a line or after a space or bracket, with at least one letter. */
 const TAG = /(?<![^\s([])#([\p{L}\p{M}\p{N}_-]+)/gu;
 
+/** Every #tag in a text: where it starts, how long it is there, and the name it is filed under. */
+export function* findTags(text: string): Generator<{ at: number; length: number; tag: string }> {
+  for (const m of text.matchAll(TAG)) {
+    const tag = m[1]!.normalize("NFC").toLocaleLowerCase("vi");
+    if (/\p{L}/u.test(tag) && tag.length <= MAX_TAG_LEN) yield { at: m.index, length: m[0].length, tag };
+  }
+}
+
 /** Title = first line with text; preview = the lines after it; tags = every #tag. */
 export function deriveMeta(text: string): NoteMeta {
   const lines = text.split("\n").map((l) => l.replace(/\s+/g, " ").trim());
@@ -107,9 +115,8 @@ export function deriveMeta(text: string): NoteMeta {
     if (preview.length > MAX_PREVIEW) break;
   }
   const tags: string[] = [];
-  for (const m of text.normalize("NFC").matchAll(TAG)) {
-    const tag = m[1]!.toLocaleLowerCase("vi");
-    if (!/\p{L}/u.test(tag) || tag.length > MAX_TAG_LEN || tags.includes(tag)) continue;
+  for (const { tag } of findTags(text.normalize("NFC"))) {
+    if (tags.includes(tag)) continue;
     tags.push(tag);
     if (tags.length === MAX_TAGS) break;
   }
@@ -278,6 +285,19 @@ export function listNotes(index: Y.Doc, tag?: string): NoteEntry[] {
   return out.sort(
     (a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
   );
+}
+
+/** When a note was last changed, as lists show it, in this machine's time: "Hôm nay, 09:15", "Hôm qua", "23 thg 12". */
+export function editedLabel(at: number, now: number): string {
+  const d = new Date(at);
+  const today = new Date(now);
+  const same = (a: Date, b: Date) =>
+    a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+  const two = (n: number) => String(n).padStart(2, "0");
+  if (same(d, today)) return `Hôm nay, ${two(d.getHours())}:${two(d.getMinutes())}`;
+  if (same(d, new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) return "Hôm qua";
+  const day = `${d.getDate()} thg ${d.getMonth() + 1}`;
+  return d.getFullYear() === today.getFullYear() ? day : `${day}, ${d.getFullYear()}`;
 }
 
 /** Every tag in `notes`, most used first. */

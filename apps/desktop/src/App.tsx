@@ -9,7 +9,8 @@
  * the `?quick` window, hidden until Ctrl+Alt+N, takes a new note each time (Esc puts it
  * away). "Thoát" tells every window to write what it holds and go.
  * Signed in, the main window also runs the sync engine (account/useAccount.ts), hidden or not.
- * On a phone (platform.ts) the same page shows the list or the open note, one at a time.
+ * On a phone (platform.ts) and in a narrow main window the same page shows the list or the
+ * open note, one at a time.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -21,6 +22,7 @@ import {
   addNote,
   allTags,
   deriveMeta,
+  editedLabel,
   getNote,
   listNotes,
   listTrash,
@@ -38,8 +40,12 @@ import { NoteList } from "./notes/NoteList";
 import { TrashList } from "./notes/TrashList";
 import { Palette, type Command } from "./notes/Palette";
 import { exportNotes, type Exported } from "./notes/exportNotes";
-import { AccountDialog, RecoveryWords, SyncLine } from "./account/AccountDialog";
+import { AccountDialog, AccountRow, RecoveryWords } from "./account/AccountDialog";
 import { useAccount } from "./account/useAccount";
+import { SettingsDialog } from "./settings/SettingsDialog";
+import { Dialog } from "./Dialog";
+import { Status } from "./Status";
+import { Icon, IconButton, type IconName } from "./icons/Icon";
 import { MOBILE } from "./platform";
 import "./App.css";
 
@@ -78,7 +84,8 @@ const UNDO_MS = 8000;
 /** The main window deletes expired trash this long after it starts, then this often. */
 const PURGE_FIRST_MS = 10_000;
 const PURGE_EVERY_MS = 6 * 3600 * 1000;
-const SAVE_TEXT: Record<SaveState, string> = { saved: "Đã lưu", pending: "Đang lưu…", error: "Chưa lưu được" };
+const SAVE_TEXT: Record<SaveState, string> = { saved: "Đã lưu trên máy", pending: "Đang lưu…", error: "Chưa lưu được" };
+const SAVE_ICON: Record<SaveState, IconName> = { saved: "check", pending: "clock", error: "info" };
 
 /** Changes each time the index changes (at most once a frame). */
 function useIndexVersion(nb: Notebook | null) {
@@ -99,6 +106,29 @@ function useIndexVersion(nb: Notebook | null) {
     };
   }, [nb]);
   return version;
+}
+
+/** The main window is too narrow for the list and the note side by side. */
+const NARROW = window.matchMedia("(max-width: 719px)");
+function useNarrow() {
+  const [narrow, setNarrow] = useState(NARROW.matches);
+  useEffect(() => {
+    const onChange = () => setNarrow(NARROW.matches);
+    NARROW.addEventListener("change", onChange);
+    onChange();
+    return () => NARROW.removeEventListener("change", onChange);
+  }, []);
+  return narrow && !SINGLE && !MOBILE;
+}
+
+/** Renders again when the window comes back: the app stays open for days, and "Hôm nay" must not. */
+function useRefreshOnReturn() {
+  const [, setCount] = useState(0);
+  useEffect(() => {
+    const onReturn = () => setCount((n) => n + 1);
+    window.addEventListener("focus", onReturn);
+    return () => window.removeEventListener("focus", onReturn);
+  }, []);
 }
 
 /** A fresh editor each time a note is shown. */
@@ -135,6 +165,15 @@ export default function App() {
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<(Exported & { error?: undefined }) | { error: string } | null>(null);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const narrow = useNarrow();
+  /** Narrow: the list is shown rather than the open note, which stays open behind it. */
+  const [atList, setAtList] = useState(false);
+  useRefreshOnReturn();
+  // Side by side again, the user is as likely in the note: narrowing must not hide it.
+  useEffect(() => {
+    if (!narrow) setAtList(false);
+  }, [narrow]);
   const account = useAccount(SINGLE ? null : nb);
   const version = useIndexVersion(nb);
   // `version` stands for a change inside the index doc, which React cannot see.
@@ -160,9 +199,11 @@ export default function App() {
   const inTrashRef = useRef(false);
   /** The "Thoát" round this window holds while it asks about edits it cannot write. */
   const quitting = useRef<number | null>(null);
+  /** Set while the account dialog shows a question of its own. */
+  const accountBack = useRef<(() => void) | null>(null);
   /** The user let this window's edits go on "Thoát": it does not ask again as the app ends. */
   const letGo = useRef(false);
-  /** Where the keyboard was before Ctrl+K, to go back to when the search closes. */
+  /** Where the keyboard was before the search or a dialog, to go back to when it closes. */
   const beforePalette = useRef<HTMLElement | null>(null);
 
   // The store and the list.
@@ -259,6 +300,8 @@ export default function App() {
     );
     return () => {
       cancelled = true;
+      // No longer heard from; what it could not save is the Notebook's to report (leftSave).
+      setNoteSave(SAVED);
       noteRef.current = null;
       setNote(null);
       if (opened) nb.leave(opened);
@@ -461,9 +504,9 @@ export default function App() {
     void invoke<boolean>("shortcut_status").then(setShortcutOk, () => {});
   }, []);
   useEffect(() => {
-    // Read again each time the search opens: the tray menu may have changed it.
-    if (!SINGLE && !MOBILE && palette) void invoke<boolean>("autostart_get").then(setAutostart, () => {});
-  }, [palette]);
+    // Read again each time it is about to show: the tray menu may have changed it.
+    if (!SINGLE && !MOBILE && (palette || settingsOpen)) void invoke<boolean>("autostart_get").then(setAutostart, () => {});
+  }, [palette, settingsOpen]);
 
   // A note window: whether it stays on top ("Ghim nổi" opens it that way).
   useEffect(() => {
@@ -494,24 +537,32 @@ export default function App() {
     return () => clearTimeout(t);
   }, [exported]);
 
+  /** To the note already open: a narrow window shows it first, and only then can it take the keyboard. */
+  const backToNote = useCallback(() => {
+    setAtList(false);
+    if (narrow) requestAnimationFrame(focusEditor);
+    else focusEditor();
+  }, [narrow]);
+
   const createNote = useCallback(() => {
     if (!nb) return;
     const current = noteRef.current;
     // Already on an empty note: write there rather than stacking empty notes.
-    if (current && deriveMeta(noteText(current.doc)).title === "") return focusEditor();
+    if (current && deriveMeta(noteText(current.doc)).title === "") return backToNote();
     const id = newNoteId();
     addNote(nb.index.doc, id, Date.now());
     setTag(null);
     setView("notes");
     setSelected(id);
-  }, [nb]);
+    setAtList(false);
+  }, [nb, backToNote]);
 
   // Signed in: the dialog has done its work (the 24 words, if any, come next).
   useEffect(() => {
     if (account.phase === "in") setAccountOpen(false);
   }, [account.phase]);
-  /** An account dialog has the window: the shortcuts behind it wait. */
-  const inDialog = accountOpen || account.words !== null;
+  /** A dialog has the window: the shortcuts behind it wait. */
+  const inDialog = accountOpen || settingsOpen || account.words !== null;
 
   // A phone's Back button closes what is open, the topmost first; at the list it leaves the
   // app. The page keeps one history entry for as long as there is something to close.
@@ -524,7 +575,10 @@ export default function App() {
     const onBack = () => {
       if (history.state === "open") return;
       if (palette) setPalette(false);
-      else if (accountOpen) setAccountOpen(false);
+      else if (accountOpen && accountBack.current) {
+        accountBack.current();
+        history.pushState("open", "");
+      } else if (accountOpen) setAccountOpen(false);
       else if (selected !== null) setSelected(null);
       else setView("notes");
     };
@@ -532,6 +586,10 @@ export default function App() {
     return () => window.removeEventListener("popstate", onBack);
   }, [palette, accountOpen, selected, view]);
 
+  const rememberFocus = useCallback(() => {
+    const a = document.activeElement;
+    if (a instanceof HTMLElement && !a.closest(".palette")) beforePalette.current = a;
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (inDialog && (isCtrlKey(e, "n") || isCtrlKey(e, "k"))) return e.preventDefault();
@@ -543,15 +601,14 @@ export default function App() {
       } else if (isCtrlKey(e, "k")) {
         e.preventDefault();
         if (SINGLE || !nb) return;
-        // The search box takes the keyboard as it opens; remember where it was before.
-        const a = document.activeElement;
-        if (a instanceof HTMLElement && !a.closest(".palette")) beforePalette.current = a;
+        // The search box takes the keyboard as it opens.
+        rememberFocus();
         setPalette((open) => !open);
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [createNote, nb, inDialog]);
+  }, [createNote, nb, inDialog, rememberFocus]);
 
   // Esc puts the quick note away, before the editor sees it (it takes Esc for itself), except
   // in a box of its own (the link box closes on Esc) or during an IME composition.
@@ -588,8 +645,9 @@ export default function App() {
     trashNote(nb.index.doc, current.id, Date.now());
     // An empty note leaves the list anyway once left: nothing to undo.
     setUndo(title ? { id: current.id, title } : null);
+    setAtList(narrow);
     setSelected(MOBILE ? null : (next?.id ?? null));
-  }, [nb, current, shown]);
+  }, [nb, current, shown, narrow]);
 
   const restore = useCallback(
     (id: string) => {
@@ -598,81 +656,110 @@ export default function App() {
       setView("notes");
       setTag(null);
       setSelected(id);
+      setAtList(false);
     },
     [nb],
   );
 
+  const showTrash = useCallback(() => {
+    setView("trash");
+    setAtList(narrow);
+  }, [narrow]);
   const showNotes = useCallback(() => {
     setView("notes");
+    setAtList(narrow);
     if (inTrash) setSelected(MOBILE ? null : (entries[0]?.id ?? null));
-  }, [inTrash, entries]);
+  }, [inTrash, entries, narrow]);
 
+  const select = useCallback(
+    (id: string) => {
+      // Already open behind the list: nothing new mounts to take the keyboard.
+      if (narrow && id === selected) return backToNote();
+      setSelected(id);
+      setAtList(false);
+    },
+    [narrow, selected, backToNote],
+  );
   const openNote = useCallback(
     (id: string) => {
       const entry = entries.find((n) => n.id === id);
       // Keep the opened note in view in the list.
       if (activeTag !== null && entry && !entry.tags.includes(activeTag)) setTag(null);
       setView("notes");
-      if (id === selected) focusEditor();
-      else setSelected(id);
+      if (id === selected) backToNote();
+      else select(id);
     },
-    [entries, activeTag, selected],
+    [entries, activeTag, selected, backToNote, select],
   );
 
   const commands = useMemo<Command[]>(() => {
     if (!nb) return [];
-    const list: Command[] = [{ id: "new", label: "Ghi chú mới", hint: MOBILE ? undefined : "Ctrl+N", run: createNote }];
+    const list: Command[] = [{ id: "new", icon: "plus", label: "Ghi chú mới", hint: MOBILE ? undefined : "Ctrl+N", run: createNote }];
     if (current) {
-      list.push({ id: "trash", label: "Xóa ghi chú này", run: trashCurrent });
+      list.push({ id: "trash", icon: "trash", label: "Xóa ghi chú này", onlyWhenTyped: true, run: trashCurrent });
       list.push({
         id: "pin",
+        icon: "pin",
         label: current.pinned ? "Bỏ ghim ghi chú này" : "Ghim ghi chú này",
+        onlyWhenTyped: true,
         run: () => setPinned(nb.index.doc, current.id, !current.pinned),
       });
     }
     if (selected && inTrash) {
       const id = selected;
-      list.push({ id: "restore", label: "Khôi phục ghi chú này", run: () => restore(id) });
+      list.push({ id: "restore", icon: "restore", label: "Khôi phục ghi chú này", onlyWhenTyped: true, run: () => restore(id) });
     }
     list.push(
       view === "trash"
-        ? { id: "notes", label: "Quay lại danh sách ghi chú", run: showNotes }
-        : { id: "open-trash", label: `Mở thùng rác (${trash.length})`, run: () => setView("trash") },
+        ? { id: "notes", icon: "note", label: "Quay lại danh sách ghi chú", run: showNotes }
+        : { id: "open-trash", icon: "trash", label: trash.length > 0 ? `Mở thùng rác (${trash.length})` : "Mở thùng rác", run: showTrash },
     );
+    if (!MOBILE) {
+      list.push({ id: "settings", icon: "settings", label: "Mở Cài đặt", run: () => setSettingsOpen(true) });
+      list.push({ id: "export", icon: "download", label: "Xuất tất cả ghi chú (.md)", run: () => void runExport() });
+    }
     if (note && !inTrash && !MOBILE) {
       const docId = note.doc.docId;
-      list.push({ id: "window", label: "Mở ghi chú này ở cửa sổ mới", run: () => void invoke("open_note_window", { docId }) });
+      list.push({
+        id: "window",
+        icon: "open",
+        label: "Mở ghi chú này ở cửa sổ mới",
+        onlyWhenTyped: true,
+        run: () => void invoke("open_note_window", { docId }),
+      });
       list.push({
         id: "float",
+        icon: "float",
         label: "Ghim nổi ghi chú này (cửa sổ nhỏ luôn trên cùng)",
         onlyWhenTyped: true,
         run: () => void invoke("open_note_window", { docId, floating: true }),
       });
     }
-    if (activeTag !== null) list.push({ id: "untag", label: `Bỏ lọc #${activeTag}`, run: () => setTag(null) });
+    if (activeTag !== null) list.push({ id: "untag", icon: "close", label: `Bỏ lọc #${activeTag}`, onlyWhenTyped: true, run: () => setTag(null) });
     for (const t of tags) {
       if (t.tag !== activeTag) {
-        list.push({ id: `tag:${t.tag}`, label: `Lọc theo #${t.tag}`, onlyWhenTyped: true, run: () => setTag(t.tag) });
+        list.push({ id: `tag:${t.tag}`, icon: "search", label: `Lọc theo #${t.tag}`, onlyWhenTyped: true, run: () => setTag(t.tag) });
       }
     }
     list.push({
       id: "account",
+      icon: "shield",
       label: account.phase === "in" ? "Tài khoản và thiết bị" : "Đăng nhập để đồng bộ",
       onlyWhenTyped: true,
       run: () => setAccountOpen(true),
     });
     if (MOBILE) return list;
-    list.push({ id: "export", label: "Xuất tất cả ghi chú ra file .md…", onlyWhenTyped: true, run: () => void runExport() });
     if (autostart !== null) {
       const on = !autostart;
       list.push({
         id: "autostart",
+        icon: "monitor",
         label: on ? "Bật khởi động cùng Windows" : "Tắt khởi động cùng Windows",
         onlyWhenTyped: true,
         run: () => void invoke<boolean>("autostart_set", { on }).then(setAutostart, () => {}),
       });
     }
-    list.push({ id: "quit", label: "Thoát hẳn Ghi chú (tắt cả Ctrl+Alt+N)", onlyWhenTyped: true, run: () => void invoke("quit_app") });
+    list.push({ id: "quit", icon: "login", label: "Thoát hẳn Thiên Cơ Các (tắt cả Ctrl+Alt+N)", onlyWhenTyped: true, run: () => void invoke("quit_app") });
     return list;
   }, [
     nb,
@@ -687,176 +774,297 @@ export default function App() {
     restore,
     view,
     showNotes,
+    showTrash,
     trash.length,
     runExport,
     autostart,
     account.phase,
   ]);
 
-  // The search closed: give the keyboard back to where it was, unless something took it.
+  // The search or a dialog closed: give the keyboard back to where it was, unless something took it.
   useEffect(() => {
-    if (palette) return;
+    if (palette || inDialog) return;
     const back = beforePalette.current;
     beforePalette.current = null;
     if (back?.isConnected && (document.activeElement === document.body || document.activeElement === null)) back.focus();
-  }, [palette]);
+  }, [palette, inDialog]);
 
   // The first close of the main window: say where the app went.
   const trayDialog = trayHint ? (
-    <div className="overlay">
-      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="tray-title">
-        <p id="tray-title">Ghi chú vẫn chạy ở khay hệ thống, để Ctrl+Alt+N mở ghi chú nhanh từ bất kỳ đâu.</p>
-        <p className="muted">Muốn tắt hẳn: bấm chuột phải vào biểu tượng Ghi chú ở khay rồi chọn “Thoát”.</p>
-        <div className="actions">
-          <button
-            type="button"
-            autoFocus
-            onClick={() => {
-              localStorage.setItem(TRAY_HINT, "1");
-              setTrayHint(false);
-              if (quitting.current === null) void getCurrentWindow().hide();
-            }}
-          >
-            Đã hiểu
-          </button>
-        </div>
+    <Dialog
+      title="App vẫn ở khay hệ thống"
+      icon="info"
+      tone="warning"
+      about="Ctrl+Alt+N mở ghi chú nhanh từ bất kỳ đâu. Muốn tắt hẳn, chọn Thoát ở menu khay."
+      className="notice"
+      role="alertdialog"
+      onClose={null}
+    >
+      <div className="actions">
+        <button
+          type="button"
+          className="primary"
+          autoFocus
+          onClick={() => {
+            localStorage.setItem(TRAY_HINT, "1");
+            setTrayHint(false);
+            if (quitting.current === null) void getCurrentWindow().hide();
+          }}
+        >
+          Đã hiểu
+        </button>
       </div>
-    </div>
+    </Dialog>
   ) : null;
 
   if (openError) {
     return (
-      <main className="center">
-        <p>{OPEN_ERRORS[openError] ?? "Không mở được kho ghi chú trên máy."}</p>
-        <p className="muted">
-          Mã lỗi: <code>{openError}</code>
-        </p>
+      <main>
+        <Status icon="info" title="Không mở được kho ghi chú" danger>
+          {OPEN_ERRORS[openError] ? <p className="muted">{OPEN_ERRORS[openError]}</p> : null}
+          <p className="code">Mã lỗi: {openError}</p>
+        </Status>
         {trayDialog}
       </main>
     );
   }
   if (!nb) {
     return (
-      <main className="center muted">
-        Đang mở ghi chú…{trayDialog}
+      <main>
+        <Status icon="cloud" title="Đang mở ghi chú…">
+          <p className="muted">Đang mở kho ghi chú trên máy.</p>
+        </Status>
+        {trayDialog}
       </main>
     );
   }
 
+  /** One of the list and the note at a time. */
+  const compact = MOBILE || narrow;
+  const reading = selected !== null && !(narrow && atList);
+  const layout = ["app"];
+  if (SINGLE || compact) layout.push("single");
+  if (compact) layout.push("compact");
+  if (MOBILE) layout.push("mobile");
+  if (compact && reading) layout.push("reading");
+  /** The note's own bar, which says what could not be saved, is out of sight. */
+  const alertInList = compact && !reading && save.state === "error";
+  const shortcutTaken =
+    !shortcutOk && !SINGLE ? (
+      <p className="banner">
+        <Icon name="info" size={19} />
+        <span>
+          Ctrl+Alt+N đang bị app khác dùng nên chưa ghi nhanh được bằng phím tắt. Vẫn ghi nhanh được: bấm chuột phải vào
+          biểu tượng Thiên Cơ Các ở khay rồi chọn “Ghi chú nhanh”.
+        </span>
+      </p>
+    ) : null;
+  const listNotices = alertInList || (compact && !reading && shortcutTaken !== null);
+  if (listNotices) layout.push("alerting");
+  const trashed = inTrash && !SINGLE;
+  const daysLeft = selectedEntry ? (trashDaysLeft(selectedEntry, Date.now()) ?? 0) : 0;
+  const restoreButton =
+    inTrash && selected && !purged ? (
+      <button type="button" className="primary" onClick={() => restore(selected)}>
+        Khôi phục
+      </button>
+    ) : null;
+  /** A window with room for little more than the text says less. */
+  const small = QUICK_WINDOW || onTop;
+  const openSettings = () => {
+    rememberFocus();
+    setSettingsOpen(true);
+  };
   return (
-    <main className={SINGLE ? "app single" : MOBILE ? `app single mobile${selected === null ? "" : " reading"}` : "app"}>
+    <main className={layout.join(" ")}>
       {SINGLE ? null : view === "trash" ? (
         <TrashList
           notes={trash}
           now={Date.now()}
           selected={selected}
-          onSelect={setSelected}
+          onSelect={select}
           onRestore={restore}
           onBack={showNotes}
         />
       ) : (
         <NoteList
           notes={shown}
+          now={Date.now()}
           tags={tags}
           tag={activeTag}
           selected={selected}
           trashCount={trash.length}
           onTag={setTag}
-          onSelect={setSelected}
+          onSelect={select}
           onNew={createNote}
           onPin={(id, pinned) => setPinned(nb.index.doc, id, pinned)}
-          onTrash={() => setView("trash")}
-          onSearch={MOBILE ? () => setPalette(true) : undefined}
-          footer={<SyncLine account={account} onOpen={() => setAccountOpen(true)} />}
+          onTrash={showTrash}
+          onSearch={() => {
+            rememberFocus();
+            setPalette(true);
+          }}
+          onSettings={MOBILE ? null : openSettings}
+          shortcuts={!MOBILE}
+          alone={compact}
+          narrow={narrow}
+          account={
+            <AccountRow
+              account={account}
+              onOpen={() => {
+                rememberFocus();
+                setAccountOpen(true);
+              }}
+            />
+          }
         />
       )}
+      {listNotices ? (
+        <div className="list-notices">
+          {alertInList ? (
+            <p className="list-alert" role="alert">
+              {SAVE_TEXT.error}
+              {save.code ? ` (${save.code})` : ""}
+            </p>
+          ) : null}
+          {shortcutTaken}
+        </div>
+      ) : null}
       <section className="pane">
         <header className="bar">
-          {MOBILE ? (
-            <button type="button" aria-label="Quay lại danh sách" onClick={() => setSelected(null)}>
-              ←
-            </button>
+          {compact ? (
+            <IconButton
+              icon="arrow"
+              size={20}
+              className="up"
+              label="Quay lại danh sách"
+              onClick={() => (MOBILE ? setSelected(null) : setAtList(true))}
+            />
           ) : null}
-          <span className={`save ${save.state}`} role={save.state === "error" ? "alert" : undefined}>
-            {SAVE_TEXT[save.state]}
-            {save.state === "error" && save.code ? ` (${save.code})` : ""}
-          </span>
-          {QUICK_WINDOW ? <span className="muted">Esc để cất vào danh sách</span> : null}
-          <span className="spacer" />
+          {trashed ? (
+            <strong>
+              <Icon name="trash" size={18} />
+              {compact ? "Thùng rác" : "Thùng rác · Chỉ xem"}
+            </strong>
+          ) : SINGLE || compact ? null : (
+            <span className="path">
+              <Icon name="note" size={18} />
+              Ghi chú
+            </span>
+          )}
+          {SINGLE || compact ? null : <span className="spacer" />}
+          {/* Nothing is written in a trashed note; what could not be saved elsewhere still shows. */}
+          {trashed && save.state !== "error" ? null : (
+            <span className={`save ${save.state}`} role={save.state === "error" ? "alert" : undefined}>
+              <Icon name={SAVE_ICON[save.state]} size={SINGLE ? 18 : 17} />
+              <span>
+                {small && save.state === "saved" ? "Đã lưu" : SAVE_TEXT[save.state]}
+                {save.state === "error" && save.code ? ` (${save.code})` : ""}
+              </span>
+            </span>
+          )}
+          {SINGLE || compact ? <span className="spacer" /> : null}
           {current ? (
-            <button
-              type="button"
-              className={current.pinned ? "on" : undefined}
+            <IconButton
+              icon="pin"
+              className={current.pinned ? "on" : ""}
+              label="Ghim"
+              title={current.pinned ? "Bỏ ghim" : "Ghim lên đầu"}
               aria-pressed={current.pinned}
               onClick={() => setPinned(nb.index.doc, current.id, !current.pinned)}
-            >
-              {current.pinned ? "Bỏ ghim" : "Ghim"}
-            </button>
+            />
           ) : null}
-          {!SINGLE && !MOBILE && note && !inTrash ? (
+          {/* Narrow, there is no room: both are in Ctrl+K. */}
+          {!SINGLE && !compact && note && !inTrash ? (
             <>
-              <button type="button" onClick={() => void invoke("open_note_window", { docId: note.doc.docId })}>
-                Mở ở cửa sổ mới
-              </button>
-              <button
-                type="button"
-                title="Mở thành cửa sổ nhỏ luôn nằm trên các cửa sổ khác"
+              <IconButton
+                icon="open"
+                label="Mở ở cửa sổ mới"
+                onClick={() => void invoke("open_note_window", { docId: note.doc.docId })}
+              />
+              <IconButton
+                icon="float"
+                label="Ghim nổi"
+                title="Ghim nổi: mở thành cửa sổ nhỏ luôn nằm trên các cửa sổ khác"
                 onClick={() => void invoke("open_note_window", { docId: note.doc.docId, floating: true })}
-              >
-                Ghim nổi
-              </button>
+              />
             </>
           ) : null}
           {NOTE_WINDOW ? (
-            <button
-              type="button"
-              className={onTop ? "on" : undefined}
-              aria-pressed={onTop}
+            <IconButton
+              icon="float"
+              className={onTop ? "on" : ""}
+              label="Nổi trên cùng"
               title="Giữ cửa sổ này trên các cửa sổ khác"
+              aria-pressed={onTop}
               onClick={toggleOnTop}
-            >
-              Nổi trên cùng
-            </button>
+            />
           ) : null}
           {!SINGLE && current ? (
-            <button type="button" title="Chuyển vào thùng rác (khôi phục được trong 30 ngày)" onClick={trashCurrent}>
-              Xóa
-            </button>
+            <IconButton
+              icon="trash"
+              className="danger"
+              label="Xóa"
+              title="Xóa: chuyển vào thùng rác (khôi phục được trong 30 ngày)"
+              onClick={trashCurrent}
+            />
           ) : null}
-          {inTrash && selected && !purged ? (
-            <button type="button" onClick={() => restore(selected)}>
-              Khôi phục
-            </button>
-          ) : null}
+          {compact ? null : restoreButton}
         </header>
         {inTrash && selectedEntry ? (
-          <p className="banner muted">
-            Ghi chú này đang ở thùng rác nên không sửa được.{" "}
-            {(trashDaysLeft(selectedEntry, Date.now()) ?? 0) > 0
-              ? `Tự xóa hẳn sau ${trashDaysLeft(selectedEntry, Date.now())} ngày.`
-              : "Sắp bị xóa hẳn."}
-          </p>
-        ) : null}
-        {!shortcutOk && !SINGLE ? (
-          <p className="banner muted">
-            Ctrl+Alt+N đang bị app khác dùng nên chưa ghi nhanh được bằng phím tắt. Vẫn ghi nhanh được: bấm chuột phải
-            vào biểu tượng Ghi chú ở khay rồi chọn “Ghi chú nhanh”.
-          </p>
-        ) : null}
-        {noteError ? (
-          <div className="center">
-            <p>{OPEN_ERRORS[noteError] ?? "Không mở được ghi chú này."}</p>
-            <p className="muted">
-              Mã lỗi: <code>{noteError}</code>
+          compact ? (
+            <div className="banner">
+              <p>Chỉ xem · {daysLeft > 0 ? `Còn ${daysLeft} ngày` : "Sắp xóa hẳn"}</p>
+              {restoreButton}
+            </div>
+          ) : (
+            <p className="banner">
+              <Icon name="info" size={19} />
+              <span>Ghi chú này không sửa được. {daysLeft > 0 ? `Tự xóa hẳn sau ${daysLeft} ngày.` : "Sắp bị xóa hẳn."}</span>
             </p>
-          </div>
-        ) : note ? (
-          <NoteEditor key={note.key} note={note.doc} readOnly={inTrash} />
-        ) : selected === null && !QUICK_WINDOW ? (
-          <div className="center muted">
-            {view === "trash" ? "Chọn một ghi chú để xem hoặc khôi phục." : "Chưa có ghi chú nào. Bấm Ctrl+N để viết."}
-          </div>
+          )
         ) : null}
+        {shortcutTaken}
+        {noteError ? (
+          <Status icon="info" title="Không mở được ghi chú này" danger>
+            {OPEN_ERRORS[noteError] ? <p className="muted">{OPEN_ERRORS[noteError]}</p> : null}
+            <p className="code">Mã lỗi: {noteError}</p>
+          </Status>
+        ) : note ? (
+          <NoteEditor
+            key={note.key}
+            note={note.doc}
+            readOnly={inTrash}
+            header={
+              !small && !narrow && current ? (
+                <p className="meta">
+                  <Icon name="clock" size={14} />
+                  {editedLabel(current.updatedAt, Date.now())}
+                  {current.pinned ? <span className="tag on">Đã ghim</span> : null}
+                </p>
+              ) : null
+            }
+          />
+        ) : selected === null && !QUICK_WINDOW ? (
+          view === "trash" ? (
+            <Status icon="trash" title="Thùng rác">
+              <p className="muted">Chọn một ghi chú để xem hoặc khôi phục.</p>
+            </Status>
+          ) : (
+            <Status icon="note" title="Chưa có ghi chú nào">
+              <p className="muted">Bấm Ctrl+N để bắt đầu viết.</p>
+            </Status>
+          )
+        ) : null}
+        {!SINGLE && !compact ? (
+          <footer className="status-bar">
+            <span>
+              <Icon name="lock" size={13} />
+              Mã hóa khi đồng bộ
+            </span>
+            <span>Ctrl+K · Tìm kiếm</span>
+          </footer>
+        ) : null}
+        {QUICK_WINDOW ? <footer className="status-bar quick">Esc để cất vào danh sách</footer> : null}
       </section>
       {palette && !SINGLE ? (
         <Palette
@@ -865,6 +1073,7 @@ export default function App() {
           commands={commands}
           onOpen={openNote}
           onClose={() => setPalette(false)}
+          keyHelp={!MOBILE}
         />
       ) : null}
       {account.words !== null ? (
@@ -873,53 +1082,74 @@ export default function App() {
         <AccountDialog
           account={account}
           titleOf={(id) => getNote(nb.index.doc, id)?.title || "Danh sách ghi chú"}
+          backRef={accountBack}
           onClose={() => setAccountOpen(false)}
         />
+      ) : settingsOpen ? (
+        <SettingsDialog
+          signedIn={account.phase === "in"}
+          autostart={autostart}
+          onAccount={() => {
+            setSettingsOpen(false);
+            setAccountOpen(true);
+          }}
+          onAutostart={(on) => void invoke<boolean>("autostart_set", { on }).then(setAutostart, () => {})}
+          onExport={() => {
+            setSettingsOpen(false);
+            void runExport();
+          }}
+          onQuit={() => void invoke("quit_app")}
+          onClose={() => setSettingsOpen(false)}
+        />
       ) : null}
-      {undo ? (
-        <div className="toast" role="status">
-          <span>Đã chuyển “{undo.title}” vào thùng rác.</span>
-          <button type="button" onClick={() => restore(undo.id)}>
-            Hoàn tác
-          </button>
-        </div>
-      ) : null}
-      {exporting || exported ? (
-        <div className={`toast${undo ? " second" : ""}`} role="status">
-          {exporting ? (
-            <span>Đang xuất ghi chú…</span>
-          ) : exported?.error !== undefined ? (
-            <span>Chưa xuất được ({exported.error}).</span>
-          ) : exported ? (
-            <>
-              <span>
-                Đã xuất {exported.count} ghi chú vào {exported.dir}
-                {exported.failed ? ` (${exported.failed} ghi chú không đọc được nên chưa xuất)` : ""}.
-              </span>
-              <button type="button" onClick={() => void invoke("export_reveal").catch(() => {})}>
-                Mở thư mục
-              </button>
-            </>
-          ) : null}
-        </div>
-      ) : null}
-      {askClose ? (
-        <div className="overlay">
-          <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
-            <p id="close-title">
-              Còn chữ chưa lưu được{save.code ? ` (${save.code})` : ""}. Đóng cửa sổ bây giờ sẽ mất phần đó.
-            </p>
-            <p className="muted">App vẫn đang thử lưu lại. Ở lại để chép phần vừa gõ ra chỗ khác nếu cần.</p>
-            <div className="actions">
-              <button type="button" autoFocus onClick={stayOpen}>
-                Ở lại
-              </button>
-              <button type="button" className="danger" onClick={closeAnyway}>
-                Vẫn đóng
-              </button>
-            </div>
+      <div className="toasts">
+        {exporting || exported ? (
+          <div className="toast" role="status">
+            {exporting ? (
+              <span>Đang xuất ghi chú…</span>
+            ) : exported?.error !== undefined ? (
+              <span>Chưa xuất được ({exported.error}).</span>
+            ) : exported ? (
+              <>
+                <span>
+                  Đã xuất {exported.count} ghi chú vào {exported.dir}
+                  {exported.failed ? ` (${exported.failed} ghi chú không đọc được nên chưa xuất)` : ""}.
+                </span>
+                <button type="button" onClick={() => void invoke("export_reveal").catch(() => {})}>
+                  Mở thư mục
+                </button>
+              </>
+            ) : null}
           </div>
-        </div>
+        ) : null}
+        {undo ? (
+          <div className="toast" role="status">
+            <span>Đã chuyển “{undo.title}” vào thùng rác.</span>
+            <button type="button" onClick={() => restore(undo.id)}>
+              Hoàn tác
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {askClose ? (
+        <Dialog
+          title="Còn chữ chưa lưu được"
+          icon="info"
+          tone="warning"
+          about={`Đóng bây giờ sẽ mất phần đó${save.code ? ` (${save.code})` : ""}. App vẫn đang thử lưu lại. Ở lại để chép phần vừa gõ nếu cần.`}
+          className="notice"
+          role="alertdialog"
+          onClose={null}
+        >
+          <div className="actions">
+            <button type="button" className="primary" autoFocus onClick={stayOpen}>
+              Ở lại
+            </button>
+            <button type="button" className="danger" onClick={closeAnyway}>
+              Vẫn đóng
+            </button>
+          </div>
+        </Dialog>
       ) : null}
       {trayDialog}
     </main>

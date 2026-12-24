@@ -1,5 +1,7 @@
 /** The main window's left column while the trash is shown: notes deleted, and how long they stay. */
 import { TRASH_DAYS, trashDaysLeft, type NoteEntry } from "@ghichu/local-store/notes";
+import { Brand } from "./Brand";
+import { NoteRow } from "./NoteRow";
 
 interface Props {
   notes: NoteEntry[];
@@ -15,29 +17,26 @@ const left = (days: number | null) => (days === null || days <= 0 ? "Sắp xóa 
 export function TrashList({ notes, now, selected, onSelect, onRestore, onBack }: Props) {
   return (
     <nav className="list" aria-label="Thùng rác">
-      <button type="button" className="new" onClick={onBack}>
-        ← Ghi chú
+      <Brand />
+      <button type="button" className="back" onClick={onBack}>
+        ← Tất cả ghi chú
       </button>
-      <p className="muted hint">Thùng rác: ghi chú tự xóa hẳn sau {TRASH_DAYS} ngày.</p>
-      <ul>
-        {notes.map((n) => (
-          <li key={n.id} className={n.id === selected ? "on" : undefined}>
-            <button
-              type="button"
-              className="open"
-              aria-current={n.id === selected ? "true" : undefined}
-              onClick={() => onSelect(n.id)}
-            >
-              <span className={n.title ? "title" : "title empty"}>{n.title || "Ghi chú trống"}</span>
-              <span className="preview">{left(trashDaysLeft(n, now))}</span>
-            </button>
-            <button type="button" className="pin" title="Khôi phục" onClick={() => onRestore(n.id)}>
-              ↩
-            </button>
-          </li>
-        ))}
-      </ul>
-      {notes.length === 0 ? <p className="muted none">Thùng rác trống.</p> : null}
+      <p className="muted hint">Ghi chú sẽ tự xóa hẳn sau {TRASH_DAYS} ngày.</p>
+      <div className="notes">
+        <ul>
+          {notes.map((n) => (
+            <NoteRow
+              key={n.id}
+              note={n}
+              selected={n.id === selected}
+              when={left(trashDaysLeft(n, now))}
+              onSelect={() => onSelect(n.id)}
+              action={{ icon: "restore", label: "Khôi phục", run: () => onRestore(n.id) }}
+            />
+          ))}
+        </ul>
+        {notes.length === 0 ? <p className="muted none">Thùng rác trống.</p> : null}
+      </div>
     </nav>
   );
 }

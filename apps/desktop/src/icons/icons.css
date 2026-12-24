@@ -1,0 +1,104 @@
+.icon {
+  flex: none;
+  display: inline-block;
+  background: currentColor;
+  mask: center / contain no-repeat;
+}
+
+@media (forced-colors: active) {
+  .icon {
+    background: ButtonText;
+  }
+}
+
+.i-arrow {
+  mask-image: url("./arrow.svg");
+}
+
+.i-check {
+  mask-image: url("./check.svg");
+}
+
+.i-chevron {
+  mask-image: url("./chevron.svg");
+}
+
+.i-clock {
+  mask-image: url("./clock.svg");
+}
+
+.i-close {
+  mask-image: url("./close.svg");
+}
+
+.i-cloud {
+  mask-image: url("./cloud.svg");
+}
+
+.i-download {
+  mask-image: url("./download.svg");
+}
+
+.i-float {
+  mask-image: url("./float.svg");
+}
+
+.i-info {
+  mask-image: url("./info.svg");
+}
+
+.i-link {
+  mask-image: url("./link.svg");
+}
+
+.i-lock {
+  mask-image: url("./lock.svg");
+}
+
+.i-login {
+  mask-image: url("./login.svg");
+}
+
+.i-monitor {
+  mask-image: url("./monitor.svg");
+}
+
+.i-note {
+  mask-image: url("./note.svg");
+}
+
+.i-open {
+  mask-image: url("./open.svg");
+}
+
+.i-phone {
+  mask-image: url("./phone.svg");
+}
+
+.i-pin {
+  mask-image: url("./pin.svg");
+}
+
+.i-plus {
+  mask-image: url("./plus.svg");
+}
+
+.i-restore {
+  mask-image: url("./restore.svg");
+}
+
+.i-search {
+  mask-image: url("./search.svg");
+}
+
+.i-settings {
+  mask-image: url("./settings.svg");
+}
+
+.i-shield {
+  mask-image: url("./shield.svg");
+}
+
+.i-trash {
+  mask-image: url("./trash.svg");
+}
