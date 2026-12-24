@@ -7,6 +7,8 @@
     <color name="teal_700">#FF018786</color>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
-    <!-- Behind the system bars: the page's own background (bg in App.css). -->
-    <color name="page">#FFFAFAFA</color>
+    <!-- Behind the system bars: the page's sidebar colour (App.css). -->
+    <color name="page">#FFF0F3FB</color>
+    <!-- The ground of the app icon. -->
+    <color name="ic_launcher_background">#FFF0F4FC</color>
 </resources>

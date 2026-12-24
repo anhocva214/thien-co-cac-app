@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GhiChu",
+  "productName": "Thiên Cơ Các",
   "version": "0.1.0",
   "identifier": "com.ghichu.desktop",
   "build": {

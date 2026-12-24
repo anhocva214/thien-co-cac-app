@@ -145,6 +145,9 @@ fn open_note_window(app: tauri::AppHandle, doc_id: String, floating: Option<bool
     built.map(|_| ()).map_err(|_| "window_error".to_string())
 }
 
+/// The main window's title.
+const APP_NAME: &str = "Thiên Cơ Các";
+
 /// Every app window: it may only show the app's own pages (see links.rs).
 fn app_window<'a, M: Manager<tauri::Wry>>(
     manager: &'a M,
@@ -351,10 +354,10 @@ pub fn run() {
         )
         .plugin(tauri_plugin_autostart::Builder::new().arg(shell::HIDDEN_ARG).build())
         .plugin(tauri_plugin_dialog::init())
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                shell::window_gone(window.app_handle(), window.label());
-            }
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Destroyed => shell::window_gone(window.app_handle(), window.label()),
+            tauri::WindowEvent::ThemeChanged(_) => shell::refresh_tray_icon(window.app_handle()),
+            _ => {}
         });
     builder
         // Only `open_link` opens anything: no script injected into pages, no JS permission.
@@ -369,6 +372,7 @@ pub fn run() {
                 let hidden = std::env::args().any(|a| a == shell::HIDDEN_ARG);
                 // A hidden window must not take the keyboard from the app the user is in.
                 app_window(app, shell::MAIN, "index.html", (1100.0, 700.0), (420.0, 320.0))
+                    .title(APP_NAME)
                     .visible(!hidden)
                     .focused(!hidden)
                     .build()?;
@@ -382,7 +386,7 @@ pub fn run() {
                 shell::setup(app)?;
             }
             #[cfg(not(desktop))]
-            app_window(app, "main", "index.html", (1100.0, 700.0), (420.0, 320.0)).build()?;
+            app_window(app, "main", "index.html", (1100.0, 700.0), (420.0, 320.0)).title(APP_NAME).build()?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

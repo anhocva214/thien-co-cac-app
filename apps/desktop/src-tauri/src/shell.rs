@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
@@ -18,6 +19,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 pub const MAIN: &str = "main";
 pub const QUICK: &str = "quick";
+const TRAY: &str = "main";
 /// Given by Windows' autostart: start in the tray, main window hidden.
 pub const HIDDEN_ARG: &str = "--minimized";
 /// To the quick-note window as it is shown: `true` for a new note, `false` when it was open.
@@ -261,6 +263,55 @@ pub fn prepare(app: &tauri::App) {
     app.manage(Shell { shortcut_ok, autostart_item: Mutex::new(None), quitting: Mutex::default() });
 }
 
+/// The brush, dark for a light taskbar and white for a dark one, as large as the taskbar shows it.
+fn tray_icon(light_taskbar: bool, scale: f64) -> Image<'static> {
+    let at = |small, middle, large| match scale {
+        s if s <= 1.0 => small,
+        s if s <= 1.5 => middle,
+        _ => large,
+    };
+    if light_taskbar {
+        at(
+            tauri::include_image!("icons/tray/tray-light-16.png"),
+            tauri::include_image!("icons/tray/tray-light-24.png"),
+            tauri::include_image!("icons/tray/tray-light-32.png"),
+        )
+    } else {
+        at(
+            tauri::include_image!("icons/tray/tray-dark-16.png"),
+            tauri::include_image!("icons/tray/tray-dark-24.png"),
+            tauri::include_image!("icons/tray/tray-dark-32.png"),
+        )
+    }
+}
+
+/// The taskbar has a colour setting of its own, apart from the one for apps. Dark unless it says
+/// light, as Windows itself takes it.
+fn light_taskbar() -> bool {
+    #[cfg(windows)]
+    {
+        windows_registry::CURRENT_USER
+            .open(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")
+            .and_then(|key| key.get_u32("SystemUsesLightTheme"))
+            .is_ok_and(|on| on != 0)
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn current_tray_icon(app: &AppHandle) -> Image<'static> {
+    let scale = app.primary_monitor().ok().flatten().map_or(1.0, |m| m.scale_factor());
+    tray_icon(light_taskbar(), scale)
+}
+
+/// Windows says when the colour of apps changes, not that of the taskbar: this also runs each
+/// time the pointer reaches the tray icon.
+pub fn refresh_tray_icon(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        let _ = tray.set_icon(Some(current_tray_icon(app)));
+    }
+}
+
 /// The tray and starting with Windows.
 pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     let handle = app.handle().clone();
@@ -272,7 +323,7 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
     } else {
         "Ghi chú nhanh (Ctrl+Alt+N đang bị app khác dùng)".to_string()
     };
-    let open = MenuItem::with_id(app, "open", "Mở Ghi chú", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Mở Thiên Cơ Các", true, None::<&str>)?;
     let quick = MenuItem::with_id(app, "quick", quick_label, true, None::<&str>)?;
     let autostart =
         CheckMenuItem::with_id(app, "autostart", "Khởi động cùng Windows", true, autostart_enabled(&handle), None::<&str>)?;
@@ -282,8 +333,9 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         *slot = Some(autostart.clone());
     }
 
-    let tooltip = if shortcut_ok { "Ghi chú" } else { "Ghi chú: Ctrl+Alt+N đang bị app khác dùng" };
-    let mut tray = TrayIconBuilder::with_id("main")
+    let tooltip = if shortcut_ok { "Thiên Cơ Các" } else { "Thiên Cơ Các: Ctrl+Alt+N đang bị app khác dùng" };
+    TrayIconBuilder::with_id(TRAY)
+        .icon(current_tray_icon(&handle))
         .tooltip(tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -297,15 +349,14 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
             "quit" => quit(app),
             _ => {}
         })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+        .on_tray_icon_event(|tray, event| match event {
+            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
                 show_main(tray.app_handle());
             }
-        });
-    if let Some(icon) = app.default_window_icon() {
-        tray = tray.icon(icon.clone());
-    }
-    tray.build(app)?;
+            TrayIconEvent::Enter { .. } => refresh_tray_icon(tray.app_handle()),
+            _ => {}
+        })
+        .build(app)?;
     Ok(())
 }
 

@@ -715,6 +715,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "windows-native-keyring-store",
+ "windows-registry",
 ]
 
 [[package]]
