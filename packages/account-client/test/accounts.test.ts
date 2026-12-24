@@ -154,7 +154,7 @@ describe("sign-up and login", () => {
   });
 
   it("limits per (email, IP) so a stranger cannot lock someone out, with a shared cap per email and a cap per IP", async () => {
-    const proxied = await startTestServer(inject("pgUrl"), { trustProxy: 1 });
+    const proxied = await startTestServer(inject("pgUrl"));
     try {
       const post = async (ip: string, path: string, body: unknown) =>
         (await fetch(`${proxied.url}${path}`, {

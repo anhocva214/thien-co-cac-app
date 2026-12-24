@@ -2,22 +2,36 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
-import { dbConfigFromEnv, parseTrustProxy } from "../src/env.ts";
+import type { Accounts } from "../src/accounts.ts";
+import { dbConfigFromEnv } from "../src/env.ts";
+import { buildHttp } from "../src/http.ts";
 import { ipLimitKey } from "../src/limits.ts";
 
-describe("TRUST_PROXY", () => {
-  it("is off unless set", () => {
-    expect(parseTrustProxy(undefined)).toBe(false);
-    expect(parseTrustProxy("  ")).toBe(false);
+describe("client IP", () => {
+  const ipSeen = async (remoteAddress: string, forwarded?: string) => {
+    let seen = "";
+    const accounts = { loginStart: async (_email: string, _request: string, ip: string) => ((seen = ip), {}) };
+    const app = buildHttp(accounts as unknown as Accounts, { log: () => {} });
+    await app.inject({
+      method: "POST",
+      url: "/v1/login/start",
+      remoteAddress,
+      headers: forwarded === undefined ? {} : { "x-forwarded-for": forwarded },
+      payload: { email: "a@example.com", startLoginRequest: "abc" },
+    });
+    await app.close();
+    return seen;
+  };
+
+  it("is the one a proxy on this machine reports, not one the client made up before it", async () => {
+    expect(await ipSeen("127.0.0.1", "203.0.113.7")).toBe("203.0.113.7");
+    expect(await ipSeen("::1", "198.51.100.1, 203.0.113.7")).toBe("203.0.113.7");
+    expect(await ipSeen("127.0.0.1")).toBe("127.0.0.1");
   });
 
-  it("takes a proxy count or proxy addresses", () => {
-    expect(parseTrustProxy("1")).toBe(1);
-    expect(parseTrustProxy("127.0.0.1, 10.0.0.0/8, ::1")).toBe("127.0.0.1, 10.0.0.0/8, ::1");
-  });
-
-  it('refuses "true", which would let any client choose its own IP', () => {
-    for (const v of ["true", "TRUE", "yes", "1; rm", "*"]) expect(() => parseTrustProxy(v)).toThrow(/TRUST_PROXY/);
+  it("ignores the header from any other machine", async () => {
+    expect(await ipSeen("203.0.113.7", "198.51.100.1")).toBe("203.0.113.7");
+    expect(await ipSeen("172.17.0.1", "198.51.100.1")).toBe("172.17.0.1");
   });
 });
 

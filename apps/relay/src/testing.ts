@@ -21,8 +21,6 @@ export async function startTestServer(
   pgUrl: string,
   options: {
     isEmailAllowed?: (email: string) => boolean;
-    /** Read the client IP from X-Forwarded-For (one proxy), to test per-IP limits. */
-    trustProxy?: number;
     /** Reuse an existing schema and setup, to simulate a restart that keeps the data. */
     restartOf?: { schema: string; opaqueServerSetup: string };
   } = {},
@@ -43,7 +41,6 @@ export async function startTestServer(
     isEmailAllowed: options.isEmailAllowed ?? ((e) => !e.startsWith("blocked")),
     // Tests create many accounts from one IP; every other limit stays at its real value.
     registerPerIpLimit: 10_000,
-    trustProxy: options.trustProxy ?? false,
     log: (line) => logs.push(line),
   });
   return {

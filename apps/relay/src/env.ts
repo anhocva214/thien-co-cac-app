@@ -12,9 +12,6 @@
  *   OPAQUE_SERVER_SETUP  output of `npm run opaque:setup` (secret, keep a backup)
  *   ALLOWED_EMAILS       comma-separated emails allowed to sign up          (required)
  *   HOST / PORT          listen address, default 127.0.0.1:8787
- *   TRUST_PROXY          behind a reverse proxy only: how many proxies sit in front (e.g. 1),
- *                        or their addresses/CIDRs, comma-separated. Never "true": that trusts
- *                        any X-Forwarded-For, so clients pick their own IP for rate limits.
  */
 import { readFileSync } from "node:fs";
 import type { DbConfig } from "./db.ts";
@@ -52,15 +49,6 @@ export function dbConfigFromEnv(): DbConfig {
   };
 }
 
-/** Fastify's trustProxy from TRUST_PROXY: off, a hop count, or proxy addresses. */
-export function parseTrustProxy(value: string | undefined): false | number | string {
-  const v = value?.trim();
-  if (!v) return false;
-  if (/^\d{1,2}$/.test(v)) return Number(v);
-  if (/^[0-9A-Fa-f.:/]+(\s*,\s*[0-9A-Fa-f.:/]+)*$/.test(v)) return v;
-  throw new Error('TRUST_PROXY must be a proxy count (e.g. 1) or proxy addresses; "true" would let clients choose their own IP');
-}
-
 export function serverEnv() {
   const allowed = new Set(
     required("ALLOWED_EMAILS")
@@ -76,6 +64,5 @@ export function serverEnv() {
     isEmailAllowed: (email: string) => allowed.has(email),
     host: process.env.HOST?.trim() || "127.0.0.1",
     port,
-    trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   };
 }

@@ -20,8 +20,6 @@ function body(properties: Record<string, unknown>) {
 }
 
 export interface HttpOptions {
-  /** Off, the number of proxies in front, or their addresses (see env.ts). */
-  trustProxy: false | number | string;
   log: (line: string) => void;
 }
 
@@ -39,10 +37,9 @@ declare module "fastify" {
 }
 
 export function buildHttp(accounts: Accounts, options: HttpOptions): FastifyInstance {
-  const hops = options.trustProxy;
-  // A count means: trust that many proxies nearest to us (how proxy-addr reads a number).
-  const trustProxy = typeof hops === "number" ? (_addr: string, i: number) => i < hops : hops;
-  const app = Fastify({ logger: false, bodyLimit: 16 * 1024, trustProxy });
+  // Rate limits count per client IP. Only a reverse proxy on this machine may name the client
+  // in X-Forwarded-For; from anyone else the header is ignored, or they would pick their own IP.
+  const app = Fastify({ logger: false, bodyLimit: 16 * 1024, trustProxy: "loopback" });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof AccountError) return reply.status(err.status).send({ error: err.code });

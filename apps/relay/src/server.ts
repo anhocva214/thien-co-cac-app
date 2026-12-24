@@ -17,8 +17,6 @@ export interface ServerConfig {
   isEmailAllowed: (normalizedEmail: string) => boolean;
   host?: string;
   port?: number;
-  /** Behind a reverse proxy only: proxy count or addresses (rate limits use the client IP). */
-  trustProxy?: false | number | string;
   registerPerIpLimit?: number;
   log?: (line: string) => void;
 }
@@ -53,7 +51,7 @@ export async function startServer(config: ServerConfig): Promise<RunningServer> 
       for (const id of deviceIds) sync?.closeDevice(id, "signed_out");
     },
   });
-  const app = buildHttp(accounts, { trustProxy: config.trustProxy ?? false, log });
+  const app = buildHttp(accounts, { log });
   sync = attachSync(app.server, SYNC_PATH, {
     store: new NoteStore(config.db),
     authenticate: (token) => accounts.authenticate(token),
