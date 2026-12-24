@@ -8,6 +8,7 @@
     "./testing": "./src/testing.ts"
   },
   "scripts": {
+    "build": "node build.mjs",
     "start": "tsx --env-file-if-exists=.env src/main.ts",
     "migrate": "tsx --env-file-if-exists=.env src/migrate-cli.ts",
     "opaque:setup": "tsx src/opaque-setup-cli.ts",
@@ -25,6 +26,7 @@
     "@ghichu/account-client": "0.0.0",
     "@types/pg": "^8.23.1",
     "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
     "tsx": "^4.23.16"
   }
 }

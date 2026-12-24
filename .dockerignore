@@ -1,0 +1,12 @@
+# Only what apps/relay/Dockerfile needs. Everything else stays out of the build,
+# above all apps/relay/.env, which holds secrets.
+*
+!package.json
+!package-lock.json
+!apps/relay/package.json
+!apps/relay/build.mjs
+!apps/relay/src
+!apps/relay/migrations
+!packages/*/package.json
+!packages/*/src
+**/.env*
