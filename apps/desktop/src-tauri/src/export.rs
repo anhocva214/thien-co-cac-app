@@ -110,9 +110,40 @@ pub fn write(base: &Path, folder: &str, files: &[ExportFile]) -> Result<PathBuf,
     Ok(dir)
 }
 
+/// The text file of the 24 recovery words: numbered to check a copy, and in one line to paste
+/// into "Quên mật khẩu". None if this is not 24 plain words, so the page can save nothing else.
+#[cfg_attr(not(desktop), allow(dead_code))]
+pub fn words_file(words: &str) -> Option<String> {
+    let list: Vec<&str> = words.split(' ').collect();
+    if list.len() != 24 || !list.iter().all(|w| (1..=16).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_lowercase())) {
+        return None;
+    }
+    let mut text = String::from(
+        "Thiên Cơ Các - 24 từ khôi phục\r\n\r\n\
+         Ai có 24 từ này đều mở được ghi chú đã đồng bộ. Cất ở nơi an toàn, không gửi cho ai.\r\n\r\n",
+    );
+    for (i, w) in list.iter().enumerate() {
+        text.push_str(&format!("{:02}. {w}\r\n", i + 1));
+    }
+    text.push_str(&format!("\r\nĐể dán vào \"Quên mật khẩu\":\r\n{words}\r\n"));
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_words_file_holds_the_words_in_order_and_nothing_else_can_be_saved() {
+        let words: Vec<String> = (b'a'..=b'x').map(|c| format!("word{}", c as char)).collect();
+        let line = words.join(" ");
+        let text = words_file(&line).unwrap();
+        assert!(text.contains("01. worda\r\n02. wordb\r\n") && text.contains("24. wordx\r\n"));
+        assert!(text.ends_with(&format!("{line}\r\n")));
+        for bad in ["", "one two", &words[..23].join(" "), &format!("{line} more"), &line.replace("worda", "../a"), &line.replace("worda", "a\nb")] {
+            assert_eq!(words_file(bad), None);
+        }
+    }
 
     fn temp(name: &str) -> PathBuf {
         let suffix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();

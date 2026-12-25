@@ -35,6 +35,10 @@
   mask-image: url("./cloud.svg");
 }
 
+.i-contrast {
+  mask-image: url("./contrast.svg");
+}
+
 .i-download {
   mask-image: url("./download.svg");
 }

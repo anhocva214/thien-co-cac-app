@@ -28,6 +28,8 @@ const QUICK_NOTE: &str = "quick-note";
 const QUIT: &str = "app-quit";
 /// Written once autostart was first turned on by the app, so turning it off sticks.
 const AUTOSTART_SET: &str = "autostart-default-set";
+/// Holds the name of the chosen look (see THEMES).
+const THEME: &str = "theme";
 
 /// To every window when one chose "Ở lại": the quit is off, put the question away.
 const QUIT_OFF: &str = "app-quit-off";
@@ -255,10 +257,38 @@ fn default_autostart(app: &AppHandle) {
     }
 }
 
+/// The looks to choose from in "Cài đặt". The first follows Windows, and is what no choice means.
+const THEMES: [(&str, Option<tauri::Theme>); 3] =
+    [("system", None), ("light", Some(tauri::Theme::Light)), ("dark", Some(tauri::Theme::Dark))];
+
+fn theme_named(name: &str) -> Option<(&'static str, Option<tauri::Theme>)> {
+    THEMES.into_iter().find(|(n, _)| *n == name)
+}
+
+fn chosen_theme(app: &AppHandle) -> (&'static str, Option<tauri::Theme>) {
+    let kept = app.path().app_local_data_dir().ok().and_then(|dir| std::fs::read_to_string(dir.join(THEME)).ok());
+    kept.and_then(|name| theme_named(name.trim())).unwrap_or(THEMES[0])
+}
+
+pub fn theme(app: &AppHandle) -> &'static str {
+    chosen_theme(app).0
+}
+
+/// Keeps the choice and shows it at once in every window, the ones opened later included.
+pub fn set_theme(app: &AppHandle, name: &str) -> Result<&'static str, String> {
+    let (name, theme) = theme_named(name).ok_or_else(|| "bad_theme".to_string())?;
+    let dir = app.path().app_local_data_dir().map_err(|_| "storage_error".to_string())?;
+    std::fs::write(dir.join(THEME), name).map_err(|_| "storage_error".to_string())?;
+    app.set_theme(theme);
+    Ok(name)
+}
+
 /// Takes Ctrl+Alt+N and sets up what the commands in this file read. Must run before any window
 /// exists: building one window lets the page of another run, and a page that asks for this
 /// state before it is there takes the whole app down.
 pub fn prepare(app: &tauri::App) {
+    // Before the first window, or it would show in the other colours for a moment.
+    app.set_theme(chosen_theme(app.handle()).1);
     let shortcut_ok = app.global_shortcut().register(quick_shortcut()).is_ok();
     app.manage(Shell { shortcut_ok, autostart_item: Mutex::new(None), quitting: Mutex::default() });
 }

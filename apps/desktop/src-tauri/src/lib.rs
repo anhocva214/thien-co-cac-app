@@ -217,6 +217,30 @@ fn autostart_set(app: tauri::AppHandle, on: bool) -> bool {
     }
 }
 
+/// The chosen look: "system", "light" or "dark".
+#[tauri::command(async)]
+fn theme_get(app: tauri::AppHandle) -> &'static str {
+    #[cfg(desktop)]
+    return shell::theme(&app);
+    #[cfg(not(desktop))]
+    {
+        let _ = app;
+        "system"
+    }
+}
+
+/// Changes the look of the whole app; returns what it is now.
+#[tauri::command(async)]
+fn theme_set(app: tauri::AppHandle, theme: String) -> CmdResult<&'static str> {
+    #[cfg(desktop)]
+    return shell::set_theme(&app, &theme);
+    #[cfg(not(desktop))]
+    {
+        let _ = (app, theme);
+        Err("unsupported".into())
+    }
+}
+
 /// "Thoát": every window writes what it holds and answers with `quit_answer`.
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
@@ -297,6 +321,36 @@ fn export_write(state: tauri::State<'_, ExportState>, folder: String, files: Vec
 fn export_reveal(app: tauri::AppHandle, state: tauri::State<'_, ExportState>) -> CmdResult<()> {
     let dir = state.written.lock().map_err(|_| "export_failed".to_string())?.clone().ok_or_else(|| "no_folder".to_string())?;
     app.opener().open_path(dir.display().to_string(), None::<&str>).map_err(|_| "open_failed".to_string())
+}
+
+/// Saves the 24 recovery words where the user says; false if the user cancelled.
+#[tauri::command(async)]
+fn words_save(window: tauri::WebviewWindow, words: String) -> CmdResult<bool> {
+    if window.label() != "main" {
+        return Err("forbidden".into());
+    }
+    let text = export::words_file(&words).ok_or_else(|| "bad_words".to_string())?;
+    #[cfg(desktop)]
+    {
+        use tauri_plugin_dialog::DialogExt;
+        let picked = window
+            .dialog()
+            .file()
+            .set_title("Lưu 24 từ khôi phục")
+            .set_file_name("Thiên Cơ Các - 24 từ khôi phục.txt")
+            .add_filter("Tệp văn bản", &["txt"])
+            .set_parent(&window)
+            .blocking_save_file();
+        let Some(path) = picked else { return Ok(false) };
+        let path = path.into_path().map_err(|_| "save_failed".to_string())?;
+        std::fs::write(path, text).map_err(|_| "save_failed".to_string())?;
+        Ok(true)
+    }
+    #[cfg(not(desktop))]
+    {
+        let _ = text;
+        Err("unsupported".into())
+    }
 }
 
 /// Opens a link from a note in the browser or mail app; anything else is refused.
@@ -424,12 +478,15 @@ pub fn run() {
             shortcut_status,
             autostart_get,
             autostart_set,
+            theme_get,
+            theme_set,
             quit_app,
             quit_answer,
             quit_stay,
             export_pick_folder,
             export_write,
-            export_reveal
+            export_reveal,
+            words_save
         ])
         .run(context())
         .expect("error while running tauri application");

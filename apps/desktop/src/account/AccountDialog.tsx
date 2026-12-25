@@ -1,5 +1,6 @@
 /** Sign-in, sign-up, forgotten password, and the account's devices and password. */
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode, type RefObject } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { AccountApiError, MIN_PASSWORD_LENGTH, type DeviceInfo } from "@ghichu/account-client";
 import { Dialog } from "../Dialog";
 import { Icon, type IconName } from "../icons/Icon";
@@ -458,6 +459,12 @@ export function RecoveryWords({ words, onConfirm }: { words: string; onConfirm: 
   const [typed, setTyped] = useState(["", "", ""]);
   const [wrong, setWrong] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [file, setFile] = useState<"none" | "saving" | "saved" | "failed">("none");
+  const saveFile = () => {
+    const before = file === "saved" ? "saved" : "none";
+    setFile("saving");
+    void invoke<boolean>("words_save", { words }).then((saved) => setFile(saved ? "saved" : before), () => setFile("failed"));
+  };
   if (!asked) {
     return (
       <Dialog
@@ -474,7 +481,13 @@ export function RecoveryWords({ words, onConfirm }: { words: string; onConfirm: 
             <li key={i}>{w}</li>
           ))}
         </ol>
+        <ErrorLine text={file === "failed" ? "Chưa lưu được file. Thử lại hoặc chọn thư mục khác." : null} />
         <div className="actions">
+          {MOBILE ? null : (
+            <button type="button" disabled={file === "saving"} onClick={saveFile}>
+              {file === "saved" ? "Đã tải file" : "Tải file"}
+            </button>
+          )}
           <button type="button" onClick={() => void navigator.clipboard.writeText(words).then(() => setCopied(true), () => {})}>
             {copied ? "Đã sao chép" : "Sao chép"}
           </button>

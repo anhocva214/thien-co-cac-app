@@ -42,7 +42,7 @@ import { Palette, type Command } from "./notes/Palette";
 import { exportNotes, type Exported } from "./notes/exportNotes";
 import { AccountDialog, AccountRow, RecoveryWords } from "./account/AccountDialog";
 import { useAccount } from "./account/useAccount";
-import { SettingsDialog } from "./settings/SettingsDialog";
+import { SettingsDialog, type ThemeName } from "./settings/SettingsDialog";
 import { Dialog } from "./Dialog";
 import { Status } from "./Status";
 import { Icon, IconButton, type IconName } from "./icons/Icon";
@@ -161,6 +161,7 @@ export default function App() {
   const [trayHint, setTrayHint] = useState(false);
   const [shortcutOk, setShortcutOk] = useState(true);
   const [autostart, setAutostart] = useState<boolean | null>(null);
+  const [theme, setTheme] = useState<ThemeName | null>(null);
   const [onTop, setOnTop] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exported, setExported] = useState<(Exported & { error?: undefined }) | { error: string } | null>(null);
@@ -507,6 +508,9 @@ export default function App() {
     // Read again each time it is about to show: the tray menu may have changed it.
     if (!SINGLE && !MOBILE && (palette || settingsOpen)) void invoke<boolean>("autostart_get").then(setAutostart, () => {});
   }, [palette, settingsOpen]);
+  useEffect(() => {
+    if (settingsOpen) void invoke<ThemeName>("theme_get").then(setTheme, () => {});
+  }, [settingsOpen]);
 
   // A note window: whether it stays on top ("Ghim nổi" opens it that way).
   useEffect(() => {
@@ -1089,6 +1093,8 @@ export default function App() {
         <SettingsDialog
           signedIn={account.phase === "in"}
           autostart={autostart}
+          theme={theme}
+          onTheme={(name) => void invoke<ThemeName>("theme_set", { theme: name }).then(setTheme, () => {})}
           onAccount={() => {
             setSettingsOpen(false);
             setAccountOpen(true);

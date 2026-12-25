@@ -1,11 +1,17 @@
-/** "Cài đặt" on Windows: the account, starting with Windows, exporting, and quitting for good. */
+/** "Cài đặt" on Windows: the account, the look, starting with Windows, exporting, and quitting for good. */
 import { Dialog } from "../Dialog";
 import { Icon, type IconName } from "../icons/Icon";
+
+export type ThemeName = "system" | "light" | "dark";
+const THEMES: [ThemeName, string][] = [["system", "Theo Windows"], ["light", "Sáng"], ["dark", "Tối"]];
 
 interface Props {
   signedIn: boolean;
   /** Null until Windows has said. */
   autostart: boolean | null;
+  /** Null until the app has said. */
+  theme: ThemeName | null;
+  onTheme: (theme: ThemeName) => void;
   onAccount: () => void;
   onAutostart: (on: boolean) => void;
   onExport: () => void;
@@ -13,7 +19,7 @@ interface Props {
   onClose: () => void;
 }
 
-export function SettingsDialog({ signedIn, autostart, onAccount, onAutostart, onExport, onQuit, onClose }: Props) {
+export function SettingsDialog({ signedIn, autostart, theme, onTheme, onAccount, onAutostart, onExport, onQuit, onClose }: Props) {
   const row = (icon: IconName, title: string, about: string, onClick: () => void, className = "row", autoFocus = false) => (
     <button type="button" className={className} autoFocus={autoFocus} onClick={onClick}>
       <span className="tile">
@@ -36,6 +42,20 @@ export function SettingsDialog({ signedIn, autostart, onAccount, onAutostart, on
         {signedIn
           ? row("shield", "Tài khoản và thiết bị", "Xem thiết bị, mật khẩu và đồng bộ", onAccount, "row", true)
           : row("login", "Đăng nhập", "Để đồng bộ ghi chú giữa các thiết bị", onAccount, "row", true)}
+        <div className="row" role="group" aria-label="Giao diện">
+          <span className="tile">
+            <Icon name="contrast" size={18} />
+          </span>
+          <span className="title">Giao diện</span>
+          <span className="note">Màu của ứng dụng</span>
+          <span className="choices">
+            {THEMES.map(([name, label]) => (
+              <button key={name} type="button" aria-pressed={theme === name} disabled={theme === null} onClick={() => onTheme(name)}>
+                {label}
+              </button>
+            ))}
+          </span>
+        </div>
         <button
           type="button"
           className="row"

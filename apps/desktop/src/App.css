@@ -1088,7 +1088,7 @@ code {
   min-height: 34px;
 }
 
-.dialog .rows button.row {
+.dialog .rows .row {
   position: relative;
   display: grid;
   grid-template-columns: 36px minmax(0, 1fr) auto;
@@ -1099,6 +1099,45 @@ code {
   padding: 6px 18px 6px 9px;
   border-radius: 10px;
   text-align: left;
+}
+
+.dialog .rows div.row {
+  border: 1px solid var(--edge);
+  background: var(--field);
+  font-weight: 600;
+}
+
+.dialog .choices {
+  display: flex;
+  gap: 2px;
+  margin-right: -8px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--chip);
+}
+
+.dialog .choices button:not(.icon-button) {
+  min-height: 28px;
+  padding: 0 10px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.dialog .choices button[aria-pressed="true"]:not(.icon-button) {
+  border-color: var(--selected-edge);
+  background: var(--surface);
+  color: var(--selected-text);
+}
+
+@media (max-width: 479px) {
+  .dialog .rows .row > .choices {
+    grid-area: 3 / 2 / auto / span 2;
+    justify-self: start;
+    margin: 6px 0 2px;
+  }
 }
 
 .dialog .row .tile {
