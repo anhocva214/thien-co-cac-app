@@ -242,7 +242,7 @@ pub fn set_autostart(app: &AppHandle, on: bool) -> bool {
 /// Starting with Windows is on by default (the user's choice): turned on once, at the first
 /// start of an installed copy. A dev build never touches it: it would register its own path.
 fn default_autostart(app: &AppHandle) {
-    if tauri::is_dev() {
+    if crate::DEV {
         return;
     }
     let Ok(dir) = app.path().app_local_data_dir() else { return };
@@ -333,7 +333,8 @@ pub fn setup(app: &tauri::App) -> tauri::Result<()> {
         *slot = Some(autostart.clone());
     }
 
-    let tooltip = if shortcut_ok { "Thiên Cơ Các" } else { "Thiên Cơ Các: Ctrl+Alt+N đang bị app khác dùng" };
+    let name = crate::APP_NAME;
+    let tooltip = if shortcut_ok { name.to_string() } else { format!("{name}: Ctrl+Alt+N đang bị app khác dùng") };
     TrayIconBuilder::with_id(TRAY)
         .icon(current_tray_icon(&handle))
         .tooltip(tooltip)

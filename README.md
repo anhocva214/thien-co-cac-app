@@ -22,9 +22,11 @@ Cần Node 22+, Rust (MSVC), WebView2.
 npm install
 npm test               # toàn bộ test
 npm run typecheck
-npm run relay          # cửa sổ 1: máy chủ ws://127.0.0.1:8787
+npm run relay:staging  # cửa sổ 1: máy chủ ở http://127.0.0.1:8787, vùng dữ liệu "staging"
 npm run desktop        # cửa sổ 2: app (lần đầu biên dịch Rust mất vài phút)
 ```
+
+`npm run desktop` mở "Thiên Cơ Các (Dev)": ghi chú, khóa và phiên đăng nhập tách riêng với app đã cài, và chỉ nối máy chủ trên máy này. Bộ cài nối `https://thiencocac-relay.anhocoder.com`. Trên VPS: `bash apps/relay/run.sh` (dùng `apps/relay/.env`).
 
 ## Mô hình bảo mật (bản thử nghiệm)
 

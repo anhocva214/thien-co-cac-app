@@ -145,8 +145,26 @@ fn open_note_window(app: tauri::AppHandle, doc_id: String, floating: Option<bool
     built.map(|_| ()).map_err(|_| "window_error".to_string())
 }
 
+/// A desktop build for development, however it was started. It is another app to the system:
+/// its own notes, key, session and startup entry, so trying things out never touches the notes
+/// of the installed app. Android keeps one identity: there the package name decides.
+pub(crate) const DEV: bool = cfg!(desktop) && (cfg!(debug_assertions) || tauri::is_dev());
+
+/// Names the data folder and the entries in the key store. The installed app's must never change:
+/// it finds its notes and keys by it.
+pub(crate) const IDENTIFIER: &str = if DEV { "com.ghichu.desktop.dev" } else { "com.ghichu.desktop" };
+
 /// The main window's title.
-const APP_NAME: &str = "Thiên Cơ Các";
+pub(crate) const APP_NAME: &str = if DEV { "Thiên Cơ Các (Dev)" } else { "Thiên Cơ Các" };
+
+fn context() -> tauri::Context<tauri::Wry> {
+    let mut context = tauri::generate_context!();
+    if DEV {
+        context.config_mut().identifier = IDENTIFIER.into();
+        context.package_info_mut().name = APP_NAME.into();
+    }
+    context
+}
 
 /// Every app window: it may only show the app's own pages (see links.rs).
 fn app_window<'a, M: Manager<tauri::Wry>>(
@@ -413,6 +431,6 @@ pub fn run() {
             export_write,
             export_reveal
         ])
-        .run(tauri::generate_context!())
+        .run(context())
         .expect("error while running tauri application");
 }

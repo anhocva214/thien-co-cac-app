@@ -10,6 +10,7 @@
     "test": "vitest run",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "relay": "npm run start --workspace @ghichu/relay",
+    "relay:staging": "npm run start:staging --workspace @ghichu/relay",
     "desktop": "npm run tauri --workspace @ghichu/desktop -- dev"
   },
   "devDependencies": {

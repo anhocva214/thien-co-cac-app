@@ -10,7 +10,9 @@
   "scripts": {
     "build": "node build.mjs",
     "start": "tsx --env-file-if-exists=.env src/main.ts",
+    "start:staging": "tsx --env-file=.env.staging src/main.ts",
     "migrate": "tsx --env-file-if-exists=.env src/migrate-cli.ts",
+    "migrate:staging": "tsx --env-file=.env.staging src/migrate-cli.ts",
     "opaque:setup": "tsx src/opaque-setup-cli.ts",
     "typecheck": "tsc -p tsconfig.json"
   },

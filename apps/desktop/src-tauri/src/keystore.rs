@@ -97,7 +97,7 @@ pub mod os {
 
     use super::SecretStore;
 
-    const SERVICE: &str = "com.ghichu.desktop";
+    const SERVICE: &str = crate::IDENTIFIER;
     const LOCAL_KEY: &str = "local-key-v1";
     const SESSION: &str = "session-v1";
 
